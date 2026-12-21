@@ -16,7 +16,9 @@ mod widgets;
 mod winutil;
 
 use app::Rstar;
-use cpui::Options;
+use cpui::{FontSet, FontSpec, FontStack, Options};
+
+const FLAG_FONT: &[u8] = include_bytes!("../assets/TwemojiCountryFlags.ttf");
 
 fn main() -> Result<(), cpui::Error> {
     let Some(_instance) = instance::acquire() else {
@@ -26,7 +28,12 @@ fn main() -> Result<(), cpui::Error> {
     state.start_core();
     let show = !(cfg!(windows) && state.settings.start_minimized);
     let (light, dark) = state.themes();
-    let mut options = Options::new("Rstar")
+    let mut fonts = FontSet::default();
+    if let Some(spec) = app::font_spec(&state.settings.ui_font) {
+        fonts.ui.push(spec);
+    }
+    let _ = fonts.add(FontStack::proportional(vec![FontSpec::Bytes(FLAG_FONT)]));
+    let options = Options::new("Rstar")
         .app_id("com.rstar.client")
         .size(1140.0, 740.0)
         .min_size(940.0, 640.0)
@@ -35,9 +42,7 @@ fn main() -> Result<(), cpui::Error> {
         .visible(show)
         .appearance(state.appearance)
         .icon(icon::app_icon())
-        .themes(light, dark);
-    if let Some(spec) = app::font_spec(&state.settings.ui_font) {
-        options = options.font(spec);
-    }
+        .themes(light, dark)
+        .fonts(fonts);
     cpui::run(options, state)
 }
