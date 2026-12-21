@@ -691,6 +691,7 @@ impl App for Rstar {
             match self.page {
                 Page::Rules => self.core.refresh_rules_now(),
                 Page::Settings => self.core.refresh_configs_now(),
+                Page::Proxies | Page::Dashboard => self.core.refresh_proxies_now(),
                 _ => {}
             }
         }

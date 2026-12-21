@@ -381,12 +381,17 @@ impl Core {
                     });
                 }
                 refresh_configs(&shared);
+                refresh_proxies(&shared);
             });
         }
     }
 
     pub fn refresh_rules_now(&mut self) {
         self.spawn(|shared| refresh_rules(&shared));
+    }
+
+    pub fn refresh_proxies_now(&mut self) {
+        self.spawn(|shared| refresh_proxies(&shared));
     }
 
     pub fn refresh_configs_now(&mut self) {
@@ -1324,62 +1329,44 @@ fn spawn_ws_threads(shared: &Arc<Shared>) {
 
 fn spawn_poller(shared: Arc<Shared>) {
     spawn_worker(move || {
-        let mut online = false;
         while !shared.stop.load(Ordering::Relaxed) {
-            let active = shared.poll_active.load(Ordering::Relaxed);
-            if online && !active {
-                sleep_until_active(&shared);
-                continue;
-            }
-            let initial = !online;
-            match fetch_bundle(&shared.api, initial, initial) {
-                Ok(mut bundle) => {
-                    if !online {
-                        online = true;
-                        let rt = shared.runtime();
-                        if let Some(configs) = &bundle.configs
-                            && rt.tun != configs.tun
-                        {
-                            let body =
-                                serde_json::json!({ "tun": { "enable": rt.tun } }).to_string();
-                            let _ = shared.api.patch_configs(&body);
-                            if let Ok(value) = shared.api.get("/configs") {
-                                bundle.configs = Some(parse_configs(&value));
-                            }
+            match fetch_initial(&shared.api) {
+                Ok(mut sync) => {
+                    let rt = shared.runtime();
+                    if rt.tun != sync.configs.tun {
+                        let body =
+                            serde_json::json!({ "tun": { "enable": rt.tun } }).to_string();
+                        let _ = shared.api.patch_configs(&body);
+                        if let Ok(value) = shared.api.get("/configs") {
+                            sync.configs = parse_configs(&value);
                         }
-                        if let Some(version) = bundle.version.take() {
-                            shared.emit(Event::Online { version });
-                        }
-                        refresh_rules(&shared);
                     }
-                    if let Some(configs) = bundle.configs {
-                        shared.emit(Event::Configs(configs));
-                    }
-                    shared.emit(Event::Proxies {
-                        groups: bundle.groups,
-                        nodes: bundle.nodes,
+                    shared.emit(Event::Online {
+                        version: sync.version,
                     });
-                    if shared.poll_active.load(Ordering::Relaxed) {
-                        sleep_poll(&shared, Duration::from_millis(2000), false);
-                    } else {
-                        sleep_until_active(&shared);
-                    }
+                    shared.emit(Event::Configs(sync.configs));
+                    shared.emit(Event::Proxies {
+                        groups: sync.groups,
+                        nodes: sync.nodes,
+                    });
+                    refresh_rules(&shared);
+                    return;
                 }
                 Err(_) => {
-                    online = false;
+                    let active = shared.poll_active.load(Ordering::Relaxed);
                     let delay = if active {
                         Duration::from_millis(300)
                     } else {
                         Duration::from_millis(5000)
                     };
-                    sleep_poll(&shared, delay, !active);
+                    sleep_retry(&shared, delay, !active);
                 }
             }
         }
     });
 }
 
-fn sleep_poll(shared: &Shared, total: Duration, wake_on_active: bool) {
+fn sleep_retry(shared: &Shared, total: Duration, wake_on_active: bool) {
     let step = Duration::from_millis(100);
     let mut elapsed = Duration::ZERO;
     while elapsed < total {
@@ -1394,33 +1381,18 @@ fn sleep_poll(shared: &Shared, total: Duration, wake_on_active: bool) {
     }
 }
 
-fn sleep_until_active(shared: &Shared) {
-    let step = Duration::from_millis(100);
-    while !shared.stop.load(Ordering::Relaxed) && !shared.poll_active.load(Ordering::Relaxed) {
-        thread::sleep(step);
-    }
-}
-
-struct Bundle {
-    version: Option<String>,
-    configs: Option<ConfigView>,
+struct InitialSync {
+    version: String,
+    configs: ConfigView,
     groups: Vec<ProxyGroup>,
     nodes: u32,
 }
 
-fn fetch_bundle(api: &Api, with_version: bool, with_configs: bool) -> Result<Bundle, String> {
-    let version = if with_version {
-        Some(api.version()?)
-    } else {
-        None
-    };
-    let configs = if with_configs {
-        Some(parse_configs(&api.get("/configs")?))
-    } else {
-        None
-    };
+fn fetch_initial(api: &Api) -> Result<InitialSync, String> {
+    let version = api.version()?;
+    let configs = parse_configs(&api.get("/configs")?);
     let (groups, nodes) = parse_proxies(&api.get_proxies()?);
-    Ok(Bundle {
+    Ok(InitialSync {
         version,
         configs,
         groups,
