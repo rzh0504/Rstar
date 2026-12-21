@@ -73,15 +73,11 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 }
                 shown_any = true;
                 let testing = app.core.testing.contains(&group.name);
+                let selectable = group.kind == GroupKind::Selector;
                 let current_label = match group.current() {
-                    Some(current) if !testing => format!(
-                        "当前 {} · {}",
-                        current.name,
-                        current
-                            .delay
-                            .map(|d| format!("{d} ms"))
-                            .unwrap_or_else(|| "超时".into())
-                    ),
+                    Some(current) if !testing => {
+                        format!("当前 {} · {}", current.name, current.delay.label())
+                    }
                     _ => "测速中…".to_string(),
                 };
 
@@ -143,8 +139,14 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         delay: node.delay,
                                         selected: group.selected == ni,
                                         testing,
+                                        selectable,
                                     });
-                                    if tile.clicked() {
+                                    let tile = if selectable {
+                                        tile
+                                    } else {
+                                        tile.tooltip("自动策略组由内核自动选择节点")
+                                    };
+                                    if tile.clicked() && selectable {
                                         picked = Some((gi, ni));
                                     }
                                 }

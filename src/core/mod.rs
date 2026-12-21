@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -62,6 +62,8 @@ struct Shared {
     stop: Arc<AtomicBool>,
     runtime: Mutex<profiles::RuntimeConfig>,
     child: Mutex<Option<Child>>,
+    config_lock: Mutex<()>,
+    removed: Mutex<HashSet<u64>>,
 }
 
 impl Shared {
@@ -86,6 +88,25 @@ impl Shared {
             Ok(mut guard) => f(&mut guard),
             Err(poisoned) => f(&mut poisoned.into_inner()),
         }
+    }
+
+    fn mark_removed(&self, id: u64) {
+        if let Ok(mut guard) = self.removed.lock() {
+            guard.insert(id);
+        }
+    }
+
+    fn unmark_removed(&self, id: u64) {
+        if let Ok(mut guard) = self.removed.lock() {
+            guard.remove(&id);
+        }
+    }
+
+    fn is_removed(&self, id: u64) -> bool {
+        self.removed
+            .lock()
+            .map(|guard| guard.contains(&id))
+            .unwrap_or(false)
     }
 }
 
@@ -143,7 +164,7 @@ enum Event {
     },
     TestDone {
         group: String,
-        result: Result<Vec<(String, Option<u32>)>, String>,
+        result: Result<Vec<(String, Delay)>, String>,
     },
     ProfileUpdated {
         id: u64,
@@ -156,6 +177,8 @@ enum Event {
         result: Result<(), String>,
     },
 }
+
+type ConfigTask = Box<dyn FnOnce(Arc<Shared>) + Send>;
 
 pub struct Core {
     pub status: CoreStatus,
@@ -173,8 +196,10 @@ pub struct Core {
     pub memory_mb: f32,
     pub testing: HashSet<String>,
     shared: Option<Arc<Shared>>,
+    config_tx: Option<Sender<ConfigTask>>,
     rx: Option<Receiver<Event>>,
     paths: profiles::Paths,
+    next_id: u64,
     waker_set: bool,
 }
 
@@ -202,17 +227,31 @@ impl Core {
             memory_mb: 0.0,
             testing: HashSet::new(),
             shared: None,
+            config_tx: None,
             rx: None,
             paths: profiles::Paths::new(),
+            next_id: 1,
             waker_set: false,
         }
     }
 
     /// Spawns the Concord sidecar and starts the API bridge threads.
     pub fn start(&mut self, opts: CoreOptions) {
+        self.stop_runtime();
+        self.testing.clear();
+        self.connections.clear();
+        self.down_speed = 0.0;
+        self.up_speed = 0.0;
+        for profile in &mut self.profiles {
+            profile.updating = false;
+        }
+        if self.profiles.is_empty() {
+            self.paths = profiles::Paths::new();
+            self.profiles = profiles::ensure_loaded(&self.paths);
+            let max_id = self.profiles.iter().map(|p| p.id).max().unwrap_or(0);
+            self.next_id = self.next_id.max(max_id + 1);
+        }
         let (tx, rx) = channel::<Event>();
-        self.paths = profiles::Paths::new();
-        self.profiles = profiles::ensure_loaded(&self.paths);
         self.status.mixed_port = opts.mixed_port;
         self.status.allow_lan = opts.allow_lan;
         self.status.tun = opts.tun;
@@ -287,6 +326,8 @@ impl Core {
                     stop: Arc::new(AtomicBool::new(false)),
                     runtime: Mutex::new(runtime),
                     child: Mutex::new(Some(child)),
+                    config_lock: Mutex::new(()),
+                    removed: Mutex::new(HashSet::new()),
                 });
                 if let Some(stderr) = stderr {
                     spawn_stderr_thread(stderr, shared.clone());
@@ -294,6 +335,7 @@ impl Core {
                 spawn_ws_threads(&shared);
                 spawn_poller(shared.clone());
                 spawn_monitor(shared.clone());
+                self.config_tx = Some(spawn_config_worker(shared.clone()));
                 self.shared = Some(shared);
                 self.rx = Some(rx);
             }
@@ -421,7 +463,7 @@ impl Core {
                                 if let Some(g) = self.groups.iter_mut().find(|g| g.name == group)
                                 {
                                     for node in &mut g.nodes {
-                                        node.delay = None;
+                                        node.delay = Delay::Timeout;
                                     }
                                 }
                                 notices.push(Notice {
@@ -442,76 +484,85 @@ impl Core {
                     remove_on_fail,
                     name_override,
                     result,
-                } => match result {
-                    Ok(upd) => {
-                        if let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) {
-                            profile.updating = false;
-                            profile.updated_secs = upd.updated_secs;
-                            profile.nodes = upd.nodes;
-                            profile.used_bytes = upd.used_bytes;
-                            profile.total_bytes = upd.total_bytes;
-                            if let Some(hours) = upd.interval_hours {
-                                profile.interval_hours = hours;
-                            }
-                            if let Some(name) = name_override
-                                && !name.trim().is_empty()
-                            {
-                                profile.name = name.trim().to_string();
-                            }
-                            profiles_dirty = true;
-                            let verb = if remove_on_fail { "已导入" } else { "已更新" };
-                            match upd.apply_error {
-                                Some(err) => notices.push(Notice {
-                                    message: format!(
-                                        "订阅「{}」已保存，但应用失败：{err}",
-                                        profile.name
-                                    ),
-                                    kind: NoticeKind::Error,
-                                }),
-                                None => notices.push(Notice {
-                                    message: format!("订阅「{}」{verb}", profile.name),
-                                    kind: NoticeKind::Success,
-                                }),
+                } => {
+                    if !self.profiles.iter().any(|p| p.id == id) {
+                        let _ = fs::remove_file(self.paths.profile_file(id));
+                        continue;
+                    }
+                    match result {
+                        Ok(upd) => {
+                            if let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) {
+                                profile.updating = false;
+                                profile.updated_secs = upd.updated_secs;
+                                profile.nodes = upd.nodes;
+                                profile.used_bytes = upd.used_bytes;
+                                profile.total_bytes = upd.total_bytes;
+                                if let Some(hours) = upd.interval_hours {
+                                    profile.interval_hours = hours;
+                                }
+                                if let Some(name) = name_override
+                                    && !name.trim().is_empty()
+                                {
+                                    profile.name = name.trim().to_string();
+                                }
+                                profiles_dirty = true;
+                                let verb = if remove_on_fail { "已导入" } else { "已更新" };
+                                match upd.apply_error {
+                                    Some(err) => notices.push(Notice {
+                                        message: format!(
+                                            "订阅「{}」已保存，但应用失败：{err}",
+                                            profile.name
+                                        ),
+                                        kind: NoticeKind::Error,
+                                    }),
+                                    None => notices.push(Notice {
+                                        message: format!("订阅「{}」{verb}", profile.name),
+                                        kind: NoticeKind::Success,
+                                    }),
+                                }
                             }
                         }
-                    }
-                    Err(message) => {
-                        let mut removed_name = None;
-                        if remove_on_fail {
-                            if let Some(pos) = self.profiles.iter().position(|p| p.id == id) {
-                                removed_name = Some(self.profiles.remove(pos).name);
+                        Err(message) => {
+                            let mut removed_name = None;
+                            if remove_on_fail {
+                                if let Some(pos) = self.profiles.iter().position(|p| p.id == id) {
+                                    removed_name = Some(self.profiles.remove(pos).name);
+                                    profiles_dirty = true;
+                                }
+                            } else if let Some(profile) =
+                                self.profiles.iter_mut().find(|p| p.id == id)
+                            {
+                                profile.updating = false;
                                 profiles_dirty = true;
                             }
-                        } else if let Some(profile) =
-                            self.profiles.iter_mut().find(|p| p.id == id)
-                        {
-                            profile.updating = false;
-                            profiles_dirty = true;
+                            let text = match removed_name {
+                                Some(name) => format!("导入订阅「{name}」失败：{message}"),
+                                None => format!("更新订阅失败：{message}"),
+                            };
+                            notices.push(Notice {
+                                message: text,
+                                kind: NoticeKind::Error,
+                            });
                         }
-                        let text = match removed_name {
-                            Some(name) => format!("导入订阅「{name}」失败：{message}"),
-                            None => format!("更新订阅失败：{message}"),
-                        };
-                        notices.push(Notice {
-                            message: text,
-                            kind: NoticeKind::Error,
-                        });
                     }
-                },
+                }
                 Event::ProfileActivated { id, result } => match result {
                     Ok(()) => {
-                        let mut name = String::new();
-                        for profile in &mut self.profiles {
-                            profile.active = profile.id == id;
-                            if profile.active {
-                                name = profile.name.clone();
+                        if let Some(name) = self
+                            .profiles
+                            .iter()
+                            .find(|p| p.id == id)
+                            .map(|p| p.name.clone())
+                        {
+                            for profile in &mut self.profiles {
+                                profile.active = profile.id == id;
                             }
+                            profiles_dirty = true;
+                            notices.push(Notice {
+                                message: format!("已切换到订阅「{name}」"),
+                                kind: NoticeKind::Info,
+                            });
                         }
-                        profiles_dirty = true;
-                        notices.push(Notice {
-                            message: format!("已切换到订阅「{name}」"),
-                            kind: NoticeKind::Info,
-                        });
                     }
                     Err(message) => notices.push(Notice {
                         message: format!("切换订阅失败：{message}"),
@@ -533,9 +584,16 @@ impl Core {
         }
     }
 
+    /// Queues a config mutation on the dedicated FIFO worker so rapid edits never interleave.
+    fn enqueue_config(&self, f: impl FnOnce(Arc<Shared>) + Send + 'static) {
+        if let Some(tx) = &self.config_tx {
+            let _ = tx.send(Box::new(f));
+        }
+    }
+
     pub fn set_mode(&mut self, mode: Mode) {
         self.status.mode = mode;
-        self.spawn(move |shared| {
+        self.enqueue_config(move |shared| {
             let body = serde_json::json!({ "mode": mode.api() }).to_string();
             match shared.api.patch_configs(&body) {
                 Ok(()) => refresh_now(&shared),
@@ -628,7 +686,7 @@ impl Core {
 
     pub fn set_mixed_port(&mut self, port: u32) {
         self.status.mixed_port = port;
-        self.spawn(move |shared| {
+        self.enqueue_config(move |shared| {
             let body = serde_json::json!({ "mixed-port": port }).to_string();
             match shared.api.patch_configs(&body) {
                 Ok(()) => {
@@ -648,7 +706,7 @@ impl Core {
 
     pub fn set_allow_lan(&mut self, on: bool) {
         self.status.allow_lan = on;
-        self.spawn(move |shared| {
+        self.enqueue_config(move |shared| {
             let body = serde_json::json!({ "allow-lan": on }).to_string();
             match shared.api.patch_configs(&body) {
                 Ok(()) => {
@@ -668,7 +726,7 @@ impl Core {
 
     pub fn set_tun(&mut self, on: bool) {
         self.status.tun = on;
-        self.spawn(move |shared| {
+        self.enqueue_config(move |shared| {
             let body = serde_json::json!({ "tun": { "enable": on } }).to_string();
             match shared.api.patch_configs(&body) {
                 Ok(()) => {
@@ -700,7 +758,7 @@ impl Core {
     }
 
     pub fn set_watchdog(&mut self, enabled: bool, limit_mb: u32) {
-        self.spawn(move |shared| {
+        self.enqueue_config(move |shared| {
             shared.update_runtime(|rt| {
                 rt.watchdog = enabled;
                 rt.memory_limit_mb = limit_mb;
@@ -722,7 +780,7 @@ impl Core {
     }
 
     pub fn reload(&mut self) {
-        self.spawn(move |shared| match reload_active(&shared) {
+        self.enqueue_config(move |shared| match reload_active(&shared) {
             Ok(()) => {
                 shared.emit(Event::Toast {
                     message: "配置已重新加载".into(),
@@ -745,7 +803,9 @@ impl Core {
         if url.is_empty() {
             return;
         }
-        let id = self.profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+        let id = self.next_id;
+        self.next_id += 1;
+        shared.unmark_removed(id);
         let provided = name.trim().to_string();
         let keep_name = !provided.is_empty();
         let provisional = if keep_name {
@@ -857,10 +917,7 @@ impl Core {
     }
 
     pub fn activate_profile(&mut self, id: u64) {
-        let Some(shared) = self.shared.clone() else {
-            return;
-        };
-        spawn_worker(move || {
+        self.enqueue_config(move |shared| {
             let result = activate_profile_now(&shared, id);
             let ok = result.is_ok();
             shared.emit(Event::ProfileActivated { id, result });
@@ -877,34 +934,58 @@ impl Core {
         let was_active = self.profiles[pos].active;
         self.profiles.remove(pos);
         let _ = fs::remove_file(self.paths.profile_file(id));
-        let mut next_active = None;
-        if was_active && let Some(next) = self.profiles.first_mut() {
-            next.active = true;
-            next_active = Some(next.id);
+        if let Some(shared) = &self.shared {
+            shared.mark_removed(id);
         }
+        let next_active = if was_active {
+            self.profiles.first().map(|p| p.id)
+        } else {
+            None
+        };
         profiles::save(&self.paths, &self.profiles);
-        if let Some(next_id) = next_active {
-            let Some(shared) = self.shared.clone() else {
-                return;
-            };
-            spawn_worker(move || {
-                let result = activate_profile_now(&shared, next_id);
-                let ok = result.is_ok();
-                shared.emit(Event::ProfileActivated {
-                    id: next_id,
-                    result,
-                });
-                if ok {
-                    refresh_now(&shared);
+        if was_active {
+            match next_active {
+                Some(next_id) => {
+                    self.enqueue_config(move |shared| {
+                        let result = activate_profile_now(&shared, next_id);
+                        let ok = result.is_ok();
+                        if !ok {
+                            shared.update_runtime(|rt| rt.active_id = 0);
+                            if let Err(e) =
+                                apply_profile_yaml(&shared, profiles::DEFAULT_PROFILE_YAML)
+                            {
+                                shared.emit(Event::Toast {
+                                    message: format!("恢复默认配置失败：{e}"),
+                                    kind: NoticeKind::Error,
+                                });
+                            }
+                        }
+                        shared.emit(Event::ProfileActivated {
+                            id: next_id,
+                            result,
+                        });
+                        refresh_now(&shared);
+                    });
                 }
-            });
+                None => {
+                    self.enqueue_config(move |shared| {
+                        shared.update_runtime(|rt| rt.active_id = 0);
+                        match apply_profile_yaml(&shared, profiles::DEFAULT_PROFILE_YAML) {
+                            Ok(()) => refresh_now(&shared),
+                            Err(e) => shared.emit(Event::Toast {
+                                message: format!("重置内核配置失败：{e}"),
+                                kind: NoticeKind::Error,
+                            }),
+                        }
+                    });
+                }
+            }
         }
     }
-}
 
-impl Drop for Core {
-    fn drop(&mut self) {
-        if let Some(shared) = &self.shared {
+    fn stop_runtime(&mut self) {
+        self.config_tx = None;
+        if let Some(shared) = self.shared.take() {
             shared.stop.store(true, Ordering::Relaxed);
             if let Ok(mut guard) = shared.child.lock()
                 && let Some(mut child) = guard.take()
@@ -913,12 +994,34 @@ impl Drop for Core {
                 let _ = child.wait();
             }
         }
+        self.rx = None;
+        self.waker_set = false;
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        self.stop_runtime();
     }
 }
 
 /// Spawns a bridge/worker thread with a smaller stack to keep the shell's footprint low.
 fn spawn_worker(f: impl FnOnce() + Send + 'static) {
     let _ = thread::Builder::new().stack_size(256 * 1024).spawn(f);
+}
+
+/// Runs config mutations sequentially so overlapping UI actions cannot reorder API calls.
+fn spawn_config_worker(shared: Arc<Shared>) -> Sender<ConfigTask> {
+    let (tx, rx) = channel::<ConfigTask>();
+    spawn_worker(move || {
+        while let Ok(task) = rx.recv() {
+            if shared.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            task(shared.clone());
+        }
+    });
+    tx
 }
 
 fn find_concord() -> Option<PathBuf> {
@@ -1200,10 +1303,22 @@ fn parse_proxies(value: &Value) -> (Vec<ProxyGroup>, u32) {
     let Some(map) = value.get("proxies").and_then(Value::as_object) else {
         return (Vec::new(), 0);
     };
-    let history_delay = |name: &str| -> Option<u32> {
-        let history = map.get(name)?.get("history")?.as_array()?;
-        let delay = history.last()?.get("delay")?.as_u64()? as u32;
-        (delay > 0).then_some(delay)
+    let history_delay = |name: &str| -> Delay {
+        let Some(history) = map
+            .get(name)
+            .and_then(|entry| entry.get("history"))
+            .and_then(Value::as_array)
+        else {
+            return Delay::Untested;
+        };
+        let Some(delay) = history
+            .last()
+            .and_then(|entry| entry.get("delay"))
+            .and_then(Value::as_u64)
+        else {
+            return Delay::Untested;
+        };
+        Delay::from_ms(delay)
     };
     let mut groups = Vec::new();
     let mut nodes = HashSet::new();
@@ -1395,7 +1510,7 @@ fn parse_connections(value: &Value) -> (Vec<Connection>, u64) {
     (out, memory)
 }
 
-fn parse_delays(value: Value) -> Result<Vec<(String, Option<u32>)>, String> {
+fn parse_delays(value: Value) -> Result<Vec<(String, Delay)>, String> {
     if let Some(message) = value.get("message").and_then(Value::as_str) {
         return Err(message.to_string());
     }
@@ -1405,18 +1520,36 @@ fn parse_delays(value: Value) -> Result<Vec<(String, Option<u32>)>, String> {
     Ok(map
         .iter()
         .map(|(name, delay)| {
-            let delay = delay.as_u64().unwrap_or(0) as u32;
-            (name.clone(), (delay > 0).then_some(delay))
+            let delay = delay.as_u64().unwrap_or(0);
+            (name.clone(), Delay::from_ms(delay))
         })
         .collect())
 }
 
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn temp_config_path(shared: &Shared, tag: &str) -> PathBuf {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    shared
+        .paths
+        .core_home
+        .join(format!("{tag}-{}-{seq}.yaml", std::process::id()))
+}
+
+fn lock_config(shared: &Shared) -> std::sync::MutexGuard<'_, ()> {
+    match shared.config_lock.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
 fn activate_profile_now(shared: &Shared, id: u64) -> Result<(), String> {
+    let _guard = lock_config(shared);
     let file = shared.paths.profile_file(id);
     let yaml = fs::read_to_string(&file).map_err(|_| "订阅配置文件不存在".to_string())?;
     let previous = shared.runtime().active_id;
     shared.update_runtime(|rt| rt.active_id = id);
-    if let Err(e) = apply_profile_yaml(shared, &yaml) {
+    if let Err(e) = apply_profile_yaml_locked(shared, &yaml) {
         shared.update_runtime(|rt| rt.active_id = previous);
         return Err(e);
     }
@@ -1424,24 +1557,41 @@ fn activate_profile_now(shared: &Shared, id: u64) -> Result<(), String> {
 }
 
 fn reload_active(shared: &Shared) -> Result<(), String> {
+    let _guard = lock_config(shared);
     let rt = shared.runtime();
     let yaml = fs::read_to_string(shared.paths.profile_file(rt.active_id))
         .unwrap_or_else(|_| profiles::DEFAULT_PROFILE_YAML.to_string());
-    apply_profile_yaml(shared, &yaml)
+    apply_profile_yaml_locked(shared, &yaml)
 }
 
 fn apply_profile_yaml(shared: &Shared, yaml: &str) -> Result<(), String> {
+    let _guard = lock_config(shared);
+    apply_profile_yaml_locked(shared, yaml)
+}
+
+fn apply_profile_if_active(shared: &Shared, id: u64, yaml: &str) -> Option<Result<(), String>> {
+    let _guard = lock_config(shared);
+    if shared.is_removed(id) || shared.runtime().active_id != id {
+        return None;
+    }
+    Some(apply_profile_yaml_locked(shared, yaml))
+}
+
+fn apply_profile_yaml_locked(shared: &Shared, yaml: &str) -> Result<(), String> {
     let rt = shared.runtime();
     let config = profiles::build_core_config(yaml, &rt);
     let _ = fs::create_dir_all(&shared.paths.core_home);
-    let pending = shared.paths.pending_config();
-    fs::write(&pending, &config).map_err(|e| format!("写入配置失败：{e}"))?;
+    let pending = temp_config_path(shared, "pending");
+    if let Err(e) = fs::write(&pending, &config) {
+        let _ = fs::remove_file(&pending);
+        return Err(format!("写入配置失败：{e}"));
+    }
     if let Err(e) = profiles::validate_profile(&shared.bin, &pending) {
         let _ = fs::remove_file(&pending);
         return Err(e);
     }
-    fs::write(shared.paths.core_config(), &config).map_err(|e| format!("写入配置失败：{e}"))?;
     let _ = fs::remove_file(&pending);
+    profiles::write_atomic(&shared.paths.core_config(), &config)?;
     let path_text = shared.paths.core_config().to_string_lossy().replace('\\', "/");
     let body = serde_json::json!({ "path": path_text }).to_string();
     shared.api.put_configs(&body)?;
@@ -1460,20 +1610,26 @@ fn download_into_profile(
 ) -> Result<Downloaded, String> {
     let dl = profiles::download(url, &shared.paths.core_home)?;
     let _ = fs::create_dir_all(&shared.paths.profiles_dir);
-    let pending = shared.paths.core_home.join(format!("pending-{id}.yaml"));
+    let pending = temp_config_path(shared, &format!("pending-{id}"));
     fs::write(&pending, &dl.body).map_err(|e| format!("写入临时文件失败：{e}"))?;
     let valid = profiles::validate_profile(&shared.bin, &pending);
     let _ = fs::remove_file(&pending);
     valid?;
+    if shared.is_removed(id) {
+        return Err("订阅已删除".into());
+    }
     let file = shared.paths.profile_file(id);
     fs::write(&file, &dl.body).map_err(|e| format!("保存订阅文件失败：{e}"))?;
     let mut apply_error = None;
-    if apply_if_active && shared.runtime().active_id == id
-        && let Err(e) = apply_profile_yaml(shared, &dl.body)
-    {
-        apply_error = Some(e);
+    let mut applied = false;
+    if apply_if_active {
+        match apply_profile_if_active(shared, id, &dl.body) {
+            Some(Ok(())) => applied = true,
+            Some(Err(e)) => apply_error = Some(e),
+            None => {}
+        }
     }
-    if apply_if_active && shared.runtime().active_id == id && apply_error.is_none() {
+    if applied {
         refresh_now(shared);
     }
     Ok(Downloaded {
@@ -1522,8 +1678,9 @@ mod tests {
         assert_eq!(group.name, "Proxy");
         assert_eq!(group.selected, 0);
         assert_eq!(group.nodes[0].proto, "VLESS");
-        assert_eq!(group.nodes[0].delay, Some(42));
+        assert_eq!(group.nodes[0].delay, Delay::Ms(42));
         assert_eq!(group.nodes[1].proto, "SS");
-        assert_eq!(group.nodes[1].delay, None);
+        assert_eq!(group.nodes[1].delay, Delay::Timeout);
+        assert_eq!(group.nodes[2].delay, Delay::Untested);
     }
 }

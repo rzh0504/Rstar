@@ -1,4 +1,4 @@
-use cpui::Ui;
+use cpui::{IconName, Ui};
 
 use crate::app::{Page, Rstar};
 use crate::model::{Mode, Net, fmt_speed, fmt_traffic};
@@ -13,6 +13,7 @@ const MODES: [(Mode, &str); 3] = [
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let t = ui.theme();
     let accent_line = app.accent_line(&t);
+    let mut restart_core = false;
     ui.scroll().fill().children(|ui| {
         ui.column().w_fill().p(24.0).gap(16.0).children(|ui| {
             widgets::page_header(ui, "仪表盘", "核心状态与实时流量概览", |ui| {
@@ -60,6 +61,16 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 .font_semibold();
                         });
                         ui.text(&state_line).text_sm().muted();
+                        if !running
+                            && ui
+                                .button("重启内核")
+                                .icon(IconName::Refresh)
+                                .outline()
+                                .small()
+                                .clicked()
+                        {
+                            restart_core = true;
+                        }
                     });
                     widgets::card_flat(ui, None, |ui| {
                         ui.text("活跃连接").text_sm().muted();
@@ -169,6 +180,10 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 });
         });
     });
+    if restart_core {
+        app.restart_core();
+        ui.toast("正在重启内核…");
+    }
 }
 
 fn mode_card(app: &mut Rstar, ui: &mut Ui<'_>) {
@@ -248,10 +263,7 @@ fn node_card(app: &mut Rstar, ui: &mut Ui<'_>) {
             if idx > 0 {
                 ui.separator();
             }
-            let delay_label = current
-                .delay
-                .map(|d| format!("{d} ms"))
-                .unwrap_or_else(|| "超时".to_string());
+            let delay_label = current.delay.label();
             let delay_color = widgets::delay_color(&t, current.delay);
             ui.row()
                 .w_fill()

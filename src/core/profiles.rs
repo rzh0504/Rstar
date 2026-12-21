@@ -45,10 +45,6 @@ impl Paths {
     pub fn core_config(&self) -> PathBuf {
         self.core_home.join("config.yaml")
     }
-
-    pub fn pending_config(&self) -> PathBuf {
-        self.core_home.join("pending.yaml")
-    }
 }
 
 /// Settings injected into the profile YAML each time the core config is written.
@@ -264,6 +260,29 @@ pub fn count_proxies(yaml: &str) -> u32 {
         }
     }
     count
+}
+
+/// Writes `text` next to `path` and atomically replaces the target file.
+pub fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config".into());
+    let tmp = dir.join(format!(
+        ".{name}.{}-{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    if let Err(e) = fs::write(&tmp, text) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("写入配置失败：{e}"));
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("写入配置失败：{e}"));
+    }
+    Ok(())
 }
 
 pub struct Download {

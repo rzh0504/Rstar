@@ -100,10 +100,36 @@ pub fn proto_label(api_type: &str) -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Delay {
+    #[default]
+    Untested,
+    Timeout,
+    Ms(u32),
+}
+
+impl Delay {
+    pub fn from_ms(delay: u64) -> Delay {
+        if delay == 0 {
+            Delay::Timeout
+        } else {
+            Delay::Ms(delay.min(u64::from(u32::MAX)) as u32)
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Delay::Untested => "—".into(),
+            Delay::Timeout => "超时".into(),
+            Delay::Ms(ms) => format!("{ms} ms"),
+        }
+    }
+}
+
 pub struct ProxyNode {
     pub name: String,
     pub proto: String,
-    pub delay: Option<u32>,
+    pub delay: Delay,
 }
 
 pub struct ProxyGroup {

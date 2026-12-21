@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpui::{
     App, AppControl, Appearance, Color, Edges, FontSpec, IconName, Sort, Style, Theme, Ui, Waker,
@@ -193,10 +193,17 @@ pub fn font_spec(value: &str) -> Option<FontSpec> {
     })
 }
 
+#[derive(Default)]
+pub struct SettingsUi {
+    pub pending_port: Option<(u32, Instant)>,
+    pub pending_memory_limit: Option<(u32, Instant)>,
+}
+
 pub struct Rstar {
     pub page: Page,
     pub core: Core,
     pub settings: Settings,
+    pub settings_ui: SettingsUi,
     pub appearance: Appearance,
     pub light_scheme: usize,
     pub dark_scheme: usize,
@@ -223,6 +230,7 @@ impl Rstar {
             page: Page::Dashboard,
             core: Core::new(),
             settings: Settings::default(),
+            settings_ui: SettingsUi::default(),
             appearance: Appearance::System,
             light_scheme: 0,
             dark_scheme: 0,
@@ -247,13 +255,87 @@ impl Rstar {
         app
     }
 
-    fn drain_core(&mut self) {
-        for notice in self.core.process() {
-            self.pending_notices.push(notice);
+    fn commit_port(&mut self, port: u32) {
+        if port != self.core.status.mixed_port {
+            self.core.set_mixed_port(port);
         }
+    }
+
+    fn commit_memory_limit(&mut self, limit: u32) {
+        if limit != self.settings.memory_limit {
+            self.settings.memory_limit = limit;
+            self.core
+                .set_watchdog(self.settings.watchdog, self.settings.memory_limit);
+        }
+    }
+
+    fn commit_all_pending_settings(&mut self) {
+        if let Some((port, _)) = self.settings_ui.pending_port.take() {
+            self.commit_port(port);
+        }
+        if let Some((limit, _)) = self.settings_ui.pending_memory_limit.take() {
+            self.commit_memory_limit(limit);
+        }
+    }
+
+    pub fn flush_pending_settings(&mut self, force: bool, ui: &mut Ui<'_>) {
+        let now = Instant::now();
+        if let Some((port, deadline)) = self.settings_ui.pending_port {
+            if force || now >= deadline {
+                self.settings_ui.pending_port = None;
+                self.commit_port(port);
+            } else {
+                ui.request_repaint_after(deadline.saturating_duration_since(now));
+            }
+        }
+        if let Some((limit, deadline)) = self.settings_ui.pending_memory_limit {
+            if force || now >= deadline {
+                self.settings_ui.pending_memory_limit = None;
+                self.commit_memory_limit(limit);
+            } else {
+                ui.request_repaint_after(deadline.saturating_duration_since(now));
+            }
+        }
+    }
+
+    fn flush_due_pending_settings(&mut self) {
+        let now = Instant::now();
+        if let Some((port, deadline)) = self.settings_ui.pending_port
+            && now >= deadline
+        {
+            self.settings_ui.pending_port = None;
+            self.commit_port(port);
+        }
+        if let Some((limit, deadline)) = self.settings_ui.pending_memory_limit
+            && now >= deadline
+        {
+            self.settings_ui.pending_memory_limit = None;
+            self.commit_memory_limit(limit);
+        }
+    }
+
+    fn push_notice(&mut self, message: impl Into<String>, kind: NoticeKind) {
+        self.pending_notices.push(Notice {
+            message: message.into(),
+            kind,
+        });
         let len = self.pending_notices.len();
         if len > 16 {
             self.pending_notices.drain(..len - 16);
+        }
+    }
+
+    fn drain_core(&mut self) {
+        for notice in self.core.process() {
+            self.push_notice(notice.message, notice.kind);
+        }
+    }
+
+    fn persist_prefs(&mut self) {
+        let snapshot = store::serialize(self);
+        if snapshot != self.last_saved {
+            store::save(&snapshot);
+            self.last_saved = snapshot;
         }
     }
 
@@ -263,16 +345,28 @@ impl Rstar {
         self.sys_proxy.sync(enabled, port)
     }
 
-    /// Starts the Concord sidecar using the saved preferences.
-    pub fn start_core(&mut self) {
-        let opts = CoreOptions {
+    fn core_options(&self) -> CoreOptions {
+        CoreOptions {
             mixed_port: self.core.status.mixed_port,
             allow_lan: self.core.status.allow_lan,
             watchdog: self.settings.watchdog,
             memory_limit_mb: self.settings.memory_limit,
             tun: self.core.status.tun,
-        };
-        self.core.start(opts);
+        }
+    }
+
+    /// Starts the Concord sidecar using the saved preferences.
+    pub fn start_core(&mut self) {
+        self.core.start(self.core_options());
+        if let Some(waker) = self.app_waker.clone() {
+            self.core.attach_waker(waker.clone());
+            waker.wake();
+        }
+    }
+
+    pub fn restart_core(&mut self) {
+        self.commit_all_pending_settings();
+        self.start_core();
     }
 
     pub fn light_theme(&self) -> Theme {
@@ -582,6 +676,8 @@ impl App for Rstar {
         pages::profiles::dialogs(self, ui);
         pages::connections::dialogs(self, ui);
 
+        self.flush_pending_settings(self.page != Page::Settings, ui);
+
         match self.sync_system_proxy() {
             Ok(SyncOutcome::Applied) => {
                 ui.toast("系统代理已开启");
@@ -595,14 +691,12 @@ impl App for Rstar {
             }
         }
 
-        let snapshot = store::serialize(self);
-        if snapshot != self.last_saved {
-            store::save(&snapshot);
-            self.last_saved = snapshot;
-        }
+        self.persist_prefs();
     }
 
     fn close_requested(&mut self, _window: Window) -> bool {
+        self.commit_all_pending_settings();
+        self.persist_prefs();
         if self.settings.close_to_tray && self.tray.is_some() {
             self.pending_hide = true;
             if let Some(waker) = &self.app_waker {
@@ -631,19 +725,21 @@ impl App for Rstar {
             }
         }
         self.drain_core();
-        if let Err(message) = self.sync_system_proxy() {
-            self.pending_notices.push(Notice {
-                message,
-                kind: NoticeKind::Error,
-            });
-            let len = self.pending_notices.len();
-            if len > 16 {
-                self.pending_notices.drain(..len - 16);
+        self.flush_due_pending_settings();
+        match self.sync_system_proxy() {
+            Ok(SyncOutcome::Applied) => {
+                self.push_notice("已自动接管系统代理", NoticeKind::Info);
             }
+            Ok(SyncOutcome::Restored) => {
+                self.push_notice("系统代理已还原", NoticeKind::Info);
+            }
+            Ok(_) => {}
+            Err(message) => self.push_notice(message, NoticeKind::Error),
         }
         while let Some(action) = self.tray.as_ref().and_then(Tray::try_recv) {
             match action {
                 TrayAction::Toggle => {
+                    self.commit_all_pending_settings();
                     if app.is_window_visible(Window::MAIN)
                         && !app.is_window_minimized(Window::MAIN)
                     {
@@ -652,7 +748,11 @@ impl App for Rstar {
                         app.focus_window(Window::MAIN);
                     }
                 }
-                TrayAction::Quit => app.quit(),
+                TrayAction::Quit => {
+                    self.commit_all_pending_settings();
+                    self.persist_prefs();
+                    app.quit();
+                }
             }
         }
         if std::mem::take(&mut self.pending_hide) && app.is_window_visible(Window::MAIN) {

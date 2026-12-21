@@ -11,8 +11,8 @@ mod imp {
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::ptr::{null, null_mut};
-    use std::sync::atomic::{AtomicIsize, Ordering};
-    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
@@ -457,6 +457,7 @@ mod imp {
         waker: Arc<Mutex<Option<Waker>>>,
         hwnd_slot: Arc<AtomicIsize>,
         ready: Sender<bool>,
+        cancelled: Arc<AtomicBool>,
     ) {
         unsafe {
             let instance = GetModuleHandleW(null());
@@ -521,8 +522,11 @@ mod imp {
                 MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
                 'R' as u32,
             );
-            hwnd_slot.store(hwnd as isize, Ordering::Relaxed);
+            hwnd_slot.store(hwnd as isize, Ordering::SeqCst);
             let _ = ready.send(true);
+            if cancelled.load(Ordering::SeqCst) {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
             let mut msg: Msg = std::mem::zeroed();
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);
@@ -545,11 +549,15 @@ mod imp {
             let (ready_tx, ready_rx) = channel::<bool>();
             let waker = Arc::new(Mutex::new(None));
             let hwnd = Arc::new(AtomicIsize::new(0));
+            let cancelled = Arc::new(AtomicBool::new(false));
             let thread_waker = waker.clone();
             let thread_hwnd = hwnd.clone();
+            let thread_cancelled = cancelled.clone();
             let thread = thread::Builder::new()
                 .stack_size(256 * 1024)
-                .spawn(move || unsafe { run(tx, thread_waker, thread_hwnd, ready_tx); })
+                .spawn(move || unsafe {
+                    run(tx, thread_waker, thread_hwnd, ready_tx, thread_cancelled);
+                })
                 .ok()?;
             match ready_rx.recv_timeout(Duration::from_millis(1500)) {
                 Ok(true) => Some(Tray {
@@ -558,8 +566,16 @@ mod imp {
                     hwnd,
                     thread: Some(thread),
                 }),
-                _ => {
+                Ok(false) | Err(RecvTimeoutError::Disconnected) => {
                     let _ = thread.join();
+                    None
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    cancelled.store(true, Ordering::SeqCst);
+                    let raw = hwnd.load(Ordering::SeqCst);
+                    if raw != 0 {
+                        unsafe { PostMessageW(raw as Hwnd, WM_CLOSE, 0, 0) };
+                    }
                     None
                 }
             }

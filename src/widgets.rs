@@ -5,7 +5,7 @@ use cpui::{
     Path, Rect, Response, Sizing, StrokeStyle, Style, Theme, Ui, Widget,
 };
 
-use crate::model::fmt_speed;
+use crate::model::{Delay, fmt_speed};
 
 /// Tinted, borderless block fill used for cards and groups.
 pub fn soft_bg(t: &Theme) -> Color {
@@ -27,12 +27,13 @@ pub fn card_flat(ui: &mut Ui<'_>, border: Option<Color>, content: impl FnOnce(&m
     ui.container(style).children(content);
 }
 
-pub fn delay_color(t: &Theme, delay: Option<u32>) -> Color {
+pub fn delay_color(t: &Theme, delay: Delay) -> Color {
     match delay {
-        None => t.danger,
-        Some(d) if d <= 120 => t.success,
-        Some(d) if d <= 250 => t.warning,
-        Some(_) => t.danger,
+        Delay::Untested => t.muted_foreground,
+        Delay::Timeout => t.danger,
+        Delay::Ms(d) if d <= 120 => t.success,
+        Delay::Ms(d) if d <= 250 => t.warning,
+        Delay::Ms(_) => t.danger,
     }
 }
 
@@ -280,9 +281,10 @@ fn truncate(p: &Painter<'_>, font: Font, text: &str, max_w: f32) -> String {
 pub struct NodeTile<'a> {
     pub name: &'a str,
     pub proto: &'a str,
-    pub delay: Option<u32>,
+    pub delay: Delay,
     pub selected: bool,
     pub testing: bool,
+    pub selectable: bool,
 }
 
 impl Widget for NodeTile<'_> {
@@ -294,7 +296,7 @@ impl Widget for NodeTile<'_> {
             if w <= 1.0 || h <= 1.0 {
                 return;
             }
-            let hovered = resp.hovered();
+            let hovered = resp.hovered() && self.selectable;
             let radius = t.radius + 2.0;
             // Borderless tile: only the hovered or selected tile gets a rounded fill.
             if self.selected {
@@ -335,10 +337,7 @@ impl Widget for NodeTile<'_> {
             let (label, color) = if self.testing {
                 ("测速中…".to_string(), t.muted_foreground)
             } else {
-                match self.delay {
-                    Some(d) => (format!("{d} ms"), delay_color(&t, Some(d))),
-                    None => ("超时".to_string(), t.danger),
-                }
+                (self.delay.label(), delay_color(&t, self.delay))
             };
             let tw = p.measure(delay_font, &label);
             let delay_x = w - 12.0 - tw;
@@ -369,7 +368,7 @@ impl Widget for NodeTile<'_> {
                 );
             }
         });
-        if r.hovered() {
+        if self.selectable && r.hovered() {
             ui.set_cursor(CursorIcon::Pointer);
         }
         r

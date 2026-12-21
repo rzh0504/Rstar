@@ -69,6 +69,7 @@ pub struct SystemProxy {
     applied_port: Option<u16>,
     snapshot: Option<Snapshot>,
     failed_port: Option<u16>,
+    restore_failed: bool,
 }
 
 impl SystemProxy {
@@ -77,6 +78,7 @@ impl SystemProxy {
             applied_port: None,
             snapshot: load_snapshot(),
             failed_port: None,
+            restore_failed: false,
         }
     }
 
@@ -87,6 +89,7 @@ impl SystemProxy {
             return Ok(SyncOutcome::Unchanged);
         }
         if enabled {
+            self.restore_failed = false;
             if self.applied_port == Some(port) || self.failed_port == Some(port) {
                 return Ok(SyncOutcome::Unchanged);
             }
@@ -120,6 +123,9 @@ impl SystemProxy {
             if self.applied_port.is_none() && self.snapshot.is_none() {
                 return Ok(SyncOutcome::Unchanged);
             }
+            if self.restore_failed {
+                return Ok(SyncOutcome::Unchanged);
+            }
             let had_snapshot = self.snapshot.is_some();
             let result = match &self.snapshot {
                 Some(snapshot) => restore(snapshot),
@@ -130,6 +136,7 @@ impl SystemProxy {
             match result {
                 Ok(()) => {
                     self.snapshot = None;
+                    self.restore_failed = false;
                     let _ = fs::remove_file(snapshot_path());
                     Ok(if had_snapshot {
                         SyncOutcome::Restored
@@ -137,7 +144,10 @@ impl SystemProxy {
                         SyncOutcome::Unchanged
                     })
                 }
-                Err(e) => Err(format!("恢复系统代理失败：{e}")),
+                Err(e) => {
+                    self.restore_failed = true;
+                    Err(format!("恢复系统代理失败：{e}"))
+                }
             }
         }
     }

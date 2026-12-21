@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use cpui::{Appearance, Color, IconName, Shortcut, Ui};
 
 use crate::app::{DEFAULT_UI_FONT_SIZE, Page, Rstar};
@@ -12,12 +14,14 @@ const APPEARANCES: [(Appearance, &str); 3] = [
 
 const DEFAULT_PORT: u32 = 7890;
 const DEFAULT_MEMORY_LIMIT: u32 = 48;
+const INPUT_DEBOUNCE: Duration = Duration::from_millis(500);
 
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let accent_line = {
         let t = ui.theme();
         app.accent_line(&t)
     };
+    let mut restart_core = false;
     ui.scroll().fill().children(|ui| {
         ui.column().w_fill().p(24.0).gap(18.0).children(|ui| {
             widgets::page_header(ui, "设置", "应用外观、代理行为与启动选项", |_ui| {});
@@ -101,25 +105,46 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             });
 
             widgets::settings_group(ui, "代理", |ui| {
-                let mut port = app.core.status.mixed_port;
+                let mut port = app
+                    .settings_ui
+                    .pending_port
+                    .map_or(app.core.status.mixed_port, |(p, _)| p);
                 let mut changed = false;
+                let mut commit = false;
                 let reset = widgets::setting_row(
                     ui,
                     "混合端口",
                     Some("HTTP 与 SOCKS5 共用的本地端口，默认 7890"),
                     port != DEFAULT_PORT,
                     |ui| {
-                        changed = ui
+                        let resp = ui
                             .number_input(&mut port, 1024u32..=65535)
                             .w(116.0)
                             .aria_label("混合端口")
-                            .changed();
+                            .response();
+                        changed = resp.changed();
+                        commit = resp.submitted() || resp.lost_focus();
                     },
                 );
                 if reset {
-                    app.core.set_mixed_port(DEFAULT_PORT);
+                    app.settings_ui.pending_port = None;
+                    if app.core.status.mixed_port != DEFAULT_PORT {
+                        app.core.set_mixed_port(DEFAULT_PORT);
+                    }
                 } else if changed {
-                    app.core.set_mixed_port(port);
+                    if commit {
+                        app.settings_ui.pending_port = None;
+                        if port != app.core.status.mixed_port {
+                            app.core.set_mixed_port(port);
+                        }
+                    } else {
+                        app.settings_ui.pending_port = Some((port, Instant::now() + INPUT_DEBOUNCE));
+                    }
+                } else if commit
+                    && let Some((draft, _)) = app.settings_ui.pending_port.take()
+                    && draft != app.core.status.mixed_port
+                {
+                    app.core.set_mixed_port(draft);
                 }
                 widgets::row_divider(ui);
                 if switch_row(
@@ -168,6 +193,24 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     },
                 );
                 widgets::row_divider(ui);
+                widgets::setting_row(
+                    ui,
+                    "内核进程",
+                    Some("重新启动 Concord 内核进程"),
+                    false,
+                    |ui| {
+                        if ui
+                            .button("重启内核")
+                            .icon(IconName::Refresh)
+                            .outline()
+                            .small()
+                            .clicked()
+                        {
+                            restart_core = true;
+                        }
+                    },
+                );
+                widgets::row_divider(ui);
                 if switch_row(
                     ui,
                     &mut app.settings.watchdog,
@@ -175,13 +218,20 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     "内存看门狗",
                     Some("内存吃紧时主动释放空闲连接与缓存"),
                 ) {
+                    if let Some((draft, _)) = app.settings_ui.pending_memory_limit.take() {
+                        app.settings.memory_limit = draft;
+                    }
                     app.core
                         .set_watchdog(app.settings.watchdog, app.settings.memory_limit);
                 }
                 widgets::row_divider(ui);
                 let watchdog_on = app.settings.watchdog;
-                let mut limit = app.settings.memory_limit;
+                let mut limit = app
+                    .settings_ui
+                    .pending_memory_limit
+                    .map_or(app.settings.memory_limit, |(v, _)| v);
                 let mut changed = false;
+                let mut commit = false;
                 let reset = widgets::setting_row(
                     ui,
                     "内存上限",
@@ -189,22 +239,42 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     limit != DEFAULT_MEMORY_LIMIT,
                     |ui| {
                         ui.row().gap(6.0).items_center().children(|ui| {
-                            changed = ui
+                            let resp = ui
                                 .number_input(&mut limit, 16u32..=512)
                                 .w(116.0)
                                 .aria_label("内存上限")
                                 .disabled(!watchdog_on)
-                                .changed();
+                                .response();
+                            changed = resp.changed();
+                            commit = resp.submitted() || resp.lost_focus();
                             ui.text("MiB").text_sm().muted();
                         });
                     },
                 );
                 if reset {
-                    app.settings.memory_limit = DEFAULT_MEMORY_LIMIT;
-                    app.core
-                        .set_watchdog(app.settings.watchdog, app.settings.memory_limit);
+                    app.settings_ui.pending_memory_limit = None;
+                    if app.settings.memory_limit != DEFAULT_MEMORY_LIMIT {
+                        app.settings.memory_limit = DEFAULT_MEMORY_LIMIT;
+                        app.core
+                            .set_watchdog(app.settings.watchdog, app.settings.memory_limit);
+                    }
                 } else if changed {
-                    app.settings.memory_limit = limit;
+                    if commit {
+                        app.settings_ui.pending_memory_limit = None;
+                        if limit != app.settings.memory_limit {
+                            app.settings.memory_limit = limit;
+                            app.core
+                                .set_watchdog(app.settings.watchdog, app.settings.memory_limit);
+                        }
+                    } else {
+                        app.settings_ui.pending_memory_limit =
+                            Some((limit, Instant::now() + INPUT_DEBOUNCE));
+                    }
+                } else if commit
+                    && let Some((draft, _)) = app.settings_ui.pending_memory_limit.take()
+                    && draft != app.settings.memory_limit
+                {
+                    app.settings.memory_limit = draft;
                     app.core
                         .set_watchdog(app.settings.watchdog, app.settings.memory_limit);
                 }
@@ -282,6 +352,10 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             });
         });
     });
+    if restart_core {
+        app.restart_core();
+        ui.toast("正在重启内核…");
+    }
 }
 
 fn switch_row(
