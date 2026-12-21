@@ -114,7 +114,7 @@ pub fn app_icon() -> Bitmap {
 /// The icon as RGBA pixels at `size` (128 or an exact divisor of 128), for the tray icon.
 pub fn app_icon_rgba(size: usize) -> Vec<u8> {
     let src = render_rgba();
-    if size == SIZE || size == 0 || SIZE % size != 0 {
+    if size == SIZE || size == 0 || !SIZE.is_multiple_of(size) {
         return src;
     }
     let factor = SIZE / size;
