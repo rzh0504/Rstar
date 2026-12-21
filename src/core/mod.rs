@@ -64,6 +64,7 @@ struct Shared {
     stop: Arc<AtomicBool>,
     runtime: Mutex<profiles::RuntimeConfig>,
     child: Mutex<Option<Child>>,
+    _job: Option<crate::winutil::KillOnClose>,
     config_lock: Mutex<()>,
     removed: Mutex<HashSet<u64>>,
     poll_active: Arc<AtomicBool>,
@@ -374,6 +375,7 @@ impl Core {
         match cmd.spawn() {
             Ok(mut child) => {
                 let stderr = child.stderr.take();
+                let job = crate::winutil::KillOnClose::new().filter(|job| job.assign(&child));
                 let shared = Arc::new(Shared {
                     api: Api { port, secret },
                     bin,
@@ -383,6 +385,7 @@ impl Core {
                     stop: Arc::new(AtomicBool::new(false)),
                     runtime: Mutex::new(runtime),
                     child: Mutex::new(Some(child)),
+                    _job: job,
                     config_lock: Mutex::new(()),
                     removed: Mutex::new(HashSet::new()),
                     poll_active: self.poll_active.clone(),

@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod imp {
     use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
     use std::sync::OnceLock;
 
     type Hkey = isize;
@@ -50,6 +52,101 @@ mod imp {
             size: *mut u32,
         ) -> i32;
         fn CloseHandle(handle: *mut c_void) -> i32;
+        fn CreateJobObjectW(attrs: *const c_void, name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            job: *mut c_void,
+            class: u32,
+            info: *const c_void,
+            len: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+    }
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobExtendedLimitInformation {
+        basic: JobBasicLimitInformation,
+        io: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    /// Kills the assigned child process when the handle closes, including on abrupt app exit.
+    pub struct KillOnClose(isize);
+
+    impl KillOnClose {
+        pub fn new() -> Option<Self> {
+            let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if job.is_null() {
+                return None;
+            }
+            let info = JobExtendedLimitInformation {
+                basic: JobBasicLimitInformation {
+                    limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let ok = unsafe {
+                SetInformationJobObject(
+                    job,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    (&info as *const JobExtendedLimitInformation).cast(),
+                    std::mem::size_of::<JobExtendedLimitInformation>() as u32,
+                )
+            } != 0;
+            if !ok {
+                unsafe {
+                    CloseHandle(job);
+                }
+                return None;
+            }
+            Some(KillOnClose(job as isize))
+        }
+
+        pub fn assign(&self, child: &Child) -> bool {
+            unsafe { AssignProcessToJobObject(self.0 as *mut c_void, child.as_raw_handle()) != 0 }
+        }
+    }
+
+    impl Drop for KillOnClose {
+        fn drop(&mut self) {
+            if self.0 != 0 {
+                unsafe {
+                    CloseHandle(self.0 as *mut c_void);
+                }
+            }
+        }
     }
 
     #[link(name = "iphlpapi")]
@@ -349,6 +446,17 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
+    pub struct KillOnClose;
+
+    impl KillOnClose {
+        pub fn new() -> Option<Self> {
+            None
+        }
+        pub fn assign(&self, _child: &std::process::Child) -> bool {
+            false
+        }
+    }
+
     pub fn reg_get_u32(_subkey: &str, _name: &str) -> Option<u32> {
         None
     }
@@ -387,5 +495,36 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let owner = super::port_owner_name(port);
         assert!(owner.is_some(), "expected an owner process for port {port}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn job_object_kills_child_on_close() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let job = super::KillOnClose::new().expect("create job object");
+        let mut child = Command::new("cmd")
+            .args(["/C", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        assert!(job.assign(&child));
+        drop(job);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut exited = false;
+        while Instant::now() < deadline {
+            if child.try_wait().unwrap().is_some() {
+                exited = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if !exited {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+        assert!(exited, "child process survived job close");
     }
 }
