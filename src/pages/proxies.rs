@@ -194,6 +194,5 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         let group_name = app.core.groups[gi].name.clone();
         app.core.groups[gi].selected = ni;
         app.core.select_proxy(&group_name, &name);
-        app.notify_info(format!("已切换到「{name}」"));
     }
 }
