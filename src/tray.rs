@@ -320,7 +320,7 @@ mod imp {
         let mask_bmp =
             unsafe { CreateBitmap(SIZE as i32, SIZE as i32, 1, 1, mask.as_ptr() as *const c_void) };
         if mask_bmp.is_null() {
-            unsafe { DeleteObject(color as *mut c_void) };
+            unsafe { DeleteObject(color) };
             return None;
         }
         let info = IconInfo {
@@ -332,8 +332,8 @@ mod imp {
         };
         let icon = unsafe { CreateIconIndirect(&info) };
         unsafe {
-            DeleteObject(mask_bmp as *mut c_void);
-            DeleteObject(color as *mut c_void);
+            DeleteObject(mask_bmp);
+            DeleteObject(color);
         }
         if icon.is_null() { None } else { Some(icon) }
     }
