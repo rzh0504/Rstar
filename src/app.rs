@@ -126,10 +126,16 @@ pub struct EditorState {
     pub profile_id: u64,
     pub profile_name: String,
     pub kind: EditorKind,
-    pub content: String,
+    pub editor: crate::code_editor::CodeEditor,
     pub original: String,
     pub error: Option<String>,
     pub confirm_discard: bool,
+}
+
+impl EditorState {
+    pub fn modified(&self) -> bool {
+        self.editor.text != self.original
+    }
 }
 
 #[derive(Default)]
@@ -442,7 +448,7 @@ impl Rstar {
         if self
             .editor
             .as_ref()
-            .is_some_and(|editor| editor.content != editor.original)
+            .is_some_and(|editor| editor.modified())
         {
             self.notify_warning("请先保存或关闭当前编辑器窗口");
             return false;
@@ -460,7 +466,7 @@ impl Rstar {
             profile_name,
             kind,
             original: content.clone(),
-            content,
+            editor: crate::code_editor::CodeEditor::new(content),
             error: None,
             confirm_discard: false,
         });
@@ -813,7 +819,7 @@ impl App for Rstar {
     fn close_requested(&mut self, window: Window) -> bool {
         if window == pages::editor::window() {
             if let Some(editor) = &mut self.editor
-                && editor.content != editor.original
+                && editor.modified()
             {
                 editor.confirm_discard = true;
                 if let Some(waker) = &self.app_waker {

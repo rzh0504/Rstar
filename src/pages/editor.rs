@@ -1,6 +1,7 @@
 use cpui::{Edges, IconName, Options, Style, Ui, Window};
 
 use crate::app::{EditorKind, Rstar};
+use crate::code_editor::{self, Syntax};
 use crate::{theme, widgets};
 
 pub fn window() -> Window {
@@ -36,18 +37,18 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
     let frame = theme::chrome_bg(scheme);
     let focused = ui.window_focused();
     let maximized = ui.window_maximized();
-    let (kind_title, hint, placeholder, aria) = match state.kind {
+    let (kind_title, hint, placeholder, syntax) = match state.kind {
         EditorKind::Override => (
             "覆写配置",
             "相同顶层键覆盖原配置，prepend-xxx / append-xxx 可前插或追加列表项",
             "# 在此编写覆写配置 YAML",
-            "覆写配置编辑器",
+            Syntax::Yaml,
         ),
         EditorKind::Script => (
             "扩展脚本",
             "定义 function main(config) { ... return config }，可修改生成的配置对象",
             "function main(config) { return config; }",
-            "扩展脚本编辑器",
+            Syntax::JavaScript,
         ),
     };
     let window_title = format!("{kind_title} · {}", state.profile_name);
@@ -131,7 +132,7 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 if ui.button("取消").outline().clicked() {
                                     cancel = true;
                                 }
-                                let modified = state.content != state.original;
+                                let modified = state.modified();
                                 if ui
                                     .button("保存")
                                     .icon(IconName::Save)
@@ -159,37 +160,19 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
                             ui.text(error).text_sm().text_color(t.danger);
                         });
                     }
-                    let mut selection = None;
                     ui.container(
                         Style::column()
                             .fill()
-                            .p(12.0)
                             .bg(widgets::soft_bg(&t))
+                            .overflow_hidden()
                             .rounded(t.radius_lg + 2.0),
                     )
-                    .focus_within(|s| s.ring(2.0, t.ring))
                     .children(|ui| {
-                        let resp = ui
-                            .textarea(&mut state.content)
-                            .placeholder(placeholder)
-                            .mono()
-                            .no_wrap()
-                            .h_fill()
-                            .w_fill()
-                            .unframed()
-                            .aria_label(aria)
-                            .response();
-                        selection = ui.text_selection(&resp);
+                        code_editor::show(ui, &mut state.editor, syntax, placeholder);
                     });
-                    let lines = state.content.split('\n').count();
-                    let chars = state.content.chars().count();
-                    let cursor = selection.map(|sel| {
-                        let caret = sel.caret.min(state.content.len());
-                        let before = &state.content[..caret];
-                        let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
-                        let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-                        (line, column)
-                    });
+                    let lines = state.editor.line_count();
+                    let chars = state.editor.char_count();
+                    let (line, column) = state.editor.line_col();
                     ui.row()
                         .w_fill()
                         .items_center()
@@ -199,12 +182,10 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
                             ui.text(format!("{lines} 行 · {chars} 字符"))
                                 .text_sm()
                                 .muted();
-                            if let Some((line, column)) = cursor {
-                                ui.text(format!("行 {line}，列 {column}"))
-                                    .text_sm()
-                                    .muted()
-                                    .tabular_nums(true);
-                            }
+                            ui.text(format!("行 {line}，列 {column}"))
+                                .text_sm()
+                                .muted()
+                                .tabular_nums(true);
                         });
                 });
             });
@@ -217,14 +198,11 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
         _ => {}
     }
     if save {
-        let cleared = state.content.trim().is_empty();
+        let cleared = state.editor.text.trim().is_empty();
+        let content = state.editor.text.clone();
         let result = match state.kind {
-            EditorKind::Override => app
-                .core
-                .save_profile_override(state.profile_id, state.content.clone()),
-            EditorKind::Script => app
-                .core
-                .save_profile_script(state.profile_id, state.content.clone()),
+            EditorKind::Override => app.core.save_profile_override(state.profile_id, content),
+            EditorKind::Script => app.core.save_profile_script(state.profile_id, content),
         };
         match result {
             Ok(notified) => {
@@ -244,7 +222,7 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
             }
         }
     } else if cancel {
-        if state.content != state.original {
+        if state.modified() {
             state.confirm_discard = true;
         } else {
             close_editor = true;
