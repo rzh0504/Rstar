@@ -358,12 +358,10 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         ui.add(widgets::BrandMark { size: 36.0 });
                         ui.column().gap(2.0).children(|ui| {
                             ui.text("Rstar").font_semibold().text_size(15.0);
-                            ui.text("0.1.0 · Concord 内核").text_sm().muted();
+                            ui.text(format!("{} · Concord 内核", env!("CARGO_PKG_VERSION")))
+                                .text_sm()
+                                .muted();
                         });
-                        ui.spacer();
-                        if ui.button("检查更新").outline().small().clicked() {
-                            ui.toast("当前已是最新版本").success();
-                        }
                     });
                 widgets::row_divider(ui);
                 widgets::setting_row(ui, "界面框架", None, false, |ui| {
