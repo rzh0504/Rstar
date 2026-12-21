@@ -688,8 +688,10 @@ impl App for Rstar {
 
         if self.page != self.last_page {
             self.last_page = self.page;
-            if self.page == Page::Rules {
-                self.core.refresh_rules_now();
+            match self.page {
+                Page::Rules => self.core.refresh_rules_now(),
+                Page::Settings => self.core.refresh_configs_now(),
+                _ => {}
             }
         }
 

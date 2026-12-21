@@ -371,7 +371,7 @@ impl Core {
 
     pub fn set_poll_active(&mut self, active: bool) {
         let was = self.poll_active.swap(active, Ordering::Relaxed);
-        if active && !was {
+        if active && !was && self.status.running {
             self.spawn(|shared| {
                 if let Ok(value) = shared.api.get("/connections") {
                     let (items, memory) = parse_connections(&value);
@@ -380,12 +380,17 @@ impl Core {
                         memory_bytes: memory,
                     });
                 }
+                refresh_configs(&shared);
             });
         }
     }
 
     pub fn refresh_rules_now(&mut self) {
         self.spawn(|shared| refresh_rules(&shared));
+    }
+
+    pub fn refresh_configs_now(&mut self) {
+        self.spawn(|shared| refresh_configs(&shared));
     }
 
     /// Applies queued events from the core bridge and returns user-facing notices.
@@ -1320,21 +1325,17 @@ fn spawn_ws_threads(shared: &Arc<Shared>) {
 fn spawn_poller(shared: Arc<Shared>) {
     spawn_worker(move || {
         let mut online = false;
-        let mut cycles: u32 = 0;
         while !shared.stop.load(Ordering::Relaxed) {
             let active = shared.poll_active.load(Ordering::Relaxed);
             if online && !active {
                 sleep_until_active(&shared);
-                cycles = 5;
                 continue;
             }
-            let with_version = !online;
-            let with_configs = !online || cycles.is_multiple_of(5);
-            match fetch_bundle(&shared.api, with_version, with_configs) {
+            let initial = !online;
+            match fetch_bundle(&shared.api, initial, initial) {
                 Ok(mut bundle) => {
                     if !online {
                         online = true;
-                        cycles = 0;
                         let rt = shared.runtime();
                         if let Some(configs) = &bundle.configs
                             && rt.tun != configs.tun
@@ -1358,18 +1359,14 @@ fn spawn_poller(shared: Arc<Shared>) {
                         groups: bundle.groups,
                         nodes: bundle.nodes,
                     });
-                    cycles = cycles.wrapping_add(1);
                     if shared.poll_active.load(Ordering::Relaxed) {
                         sleep_poll(&shared, Duration::from_millis(2000), false);
                     } else {
                         sleep_until_active(&shared);
-                        cycles = 5;
                     }
                 }
                 Err(_) => {
                     online = false;
-                    cycles = 0;
-                    let active = shared.poll_active.load(Ordering::Relaxed);
                     let delay = if active {
                         Duration::from_millis(300)
                     } else {
@@ -1438,8 +1435,12 @@ fn refresh_now(shared: &Shared) {
 }
 
 fn refresh_configs(shared: &Shared) {
-    if let Ok(value) = shared.api.get("/configs") {
-        shared.emit(Event::Configs(parse_configs(&value)));
+    match shared.api.get("/configs") {
+        Ok(value) => shared.emit(Event::Configs(parse_configs(&value))),
+        Err(e) => shared.emit(Event::Toast {
+            message: format!("读取内核配置失败：{e}"),
+            kind: NoticeKind::Error,
+        }),
     }
 }
 
