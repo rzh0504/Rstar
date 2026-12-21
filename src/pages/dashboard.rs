@@ -1,7 +1,7 @@
 use cpui::{IconName, Ui};
 
 use crate::app::{Page, Rstar};
-use crate::model::{GroupKind, Mode, Net, fmt_traffic};
+use crate::model::{GroupKind, Mode, fmt_traffic};
 use crate::widgets;
 
 const MODES: [(Mode, &str); 3] = [
@@ -25,13 +25,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             });
 
             let total_conns = app.core.connections.len();
-            let tcp = app
-                .core
-                .connections
-                .iter()
-                .filter(|c| c.net == Net::Tcp)
-                .count();
-            let udp = total_conns - tcp;
             let running = app.core.status.running;
             let status_color = if running { t.success } else { t.muted_foreground };
             let memory = app.core.memory_mb;
@@ -39,9 +32,8 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             let today_down = app.core.today_down_mb;
             let today_up = app.core.today_up_mb;
             let version = app.core.status.version.clone();
-            let mode = app.core.status.mode;
             let state_line = if running {
-                format!("Concord {version} · {}模式", mode.label())
+                format!("Concord {version}")
             } else {
                 "Concord 未连接".to_string()
             };
@@ -77,7 +69,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             .text_size(20.0)
                             .font_semibold()
                             .tabular_nums(true);
-                        ui.text(format!("TCP {tcp} · UDP {udp}")).text_sm().muted();
                     });
                     widgets::card_flat(ui, None, |ui| {
                         ui.text("今日流量").text_sm().muted();
@@ -104,7 +95,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             .text_size(20.0)
                             .font_semibold()
                             .tabular_nums(true);
-                        ui.text("Concord 进程实时占用").text_sm().muted();
                     });
                 });
 

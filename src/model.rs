@@ -10,14 +10,6 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Mode::Rule => "规则",
-            Mode::Global => "全局",
-            Mode::Direct => "直连",
-        }
-    }
-
     pub fn description(self) -> &'static str {
         match self {
             Mode::Rule => "按规则分流，未匹配的流量走默认代理",

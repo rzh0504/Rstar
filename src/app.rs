@@ -682,39 +682,23 @@ impl Rstar {
         let t = ui.theme();
         let running = self.core.status.running;
         let status_color = if running { t.success } else { t.muted_foreground };
-        let memory = self.core.memory_mb;
-        let mode = self.core.status.mode;
-        let version = self.core.status.version.clone();
-        let detail = if running {
-            format!("Concord {version} · {}模式", mode.label())
+        let label = if running {
+            format!("Concord {}", self.core.status.version)
         } else {
             "Concord 未连接".to_string()
         };
-        let memory_text = if running {
-            format!("{memory:.1} MB")
-        } else {
-            "—".to_string()
-        };
-        ui.column().w_fill().gap(6.0).children(|ui| {
+        ui.column().w_fill().children(|ui| {
             ui.separator();
-            ui.column().w_fill().px(8.0).pt(2.0).gap(4.0).children(|ui| {
-                ui.row()
-                    .w_fill()
-                    .items_center()
-                    .gap(8.0)
-                    .children(|ui| {
-                        widgets::status_dot(ui, status_color, 7.0);
-                        ui.text(if running { "内核运行中" } else { "内核未连接" })
-                            .text_sm()
-                            .font_medium();
-                        ui.spacer();
-                        ui.text(memory_text)
-                            .text_sm()
-                            .muted()
-                            .tabular_nums(true);
-                    });
-                ui.text(detail).text_sm().muted();
-            });
+            ui.row()
+                .w_fill()
+                .items_center()
+                .gap(8.0)
+                .px(8.0)
+                .pt(6.0)
+                .children(|ui| {
+                    widgets::status_dot(ui, status_color, 7.0);
+                    ui.text(label).text_sm().muted();
+                });
         });
     }
 }
