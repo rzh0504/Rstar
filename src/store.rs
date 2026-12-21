@@ -65,7 +65,6 @@ pub fn fingerprint(app: &Rstar) -> u64 {
     dark.hash(&mut hasher);
     s.ui_font.trim().hash(&mut hasher);
     s.ui_font_size.to_bits().hash(&mut hasher);
-    s.compact.hash(&mut hasher);
     core.mixed_port.hash(&mut hasher);
     core.allow_lan.hash(&mut hasher);
     core.system_proxy.hash(&mut hasher);
@@ -100,7 +99,6 @@ pub fn serialize(app: &Rstar) -> String {
          dark_scheme={dark}\n\
          ui_font={}\n\
          ui_font_size={}\n\
-         compact={}\n\
          mixed_port={}\n\
          allow_lan={}\n\
          system_proxy={}\n\
@@ -114,7 +112,6 @@ pub fn serialize(app: &Rstar) -> String {
          global_hotkey={}\n",
         s.ui_font.trim(),
         s.ui_font_size,
-        s.compact,
         core.mixed_port,
         core.allow_lan,
         core.system_proxy,
@@ -164,11 +161,6 @@ pub fn apply(app: &mut Rstar, text: &str) {
                     && (12.0..=18.0).contains(&v)
                 {
                     app.settings.ui_font_size = v.round();
-                }
-            }
-            "compact" => {
-                if let Some(v) = parse_bool(value) {
-                    app.settings.compact = v;
                 }
             }
             "mixed_port" => {
@@ -262,7 +254,6 @@ mod tests {
         source.dark_scheme = 1;
         source.settings.ui_font = "Microsoft YaHei UI".into();
         source.settings.ui_font_size = 16.0;
-        source.settings.compact = true;
         source.settings.memory_limit = 96;
         source.settings.autostart = true;
         source.settings.global_hotkey = true;
@@ -278,7 +269,6 @@ mod tests {
         target.dark_scheme = 0;
         target.settings.ui_font.clear();
         target.settings.ui_font_size = 14.0;
-        target.settings.compact = false;
         target.settings.memory_limit = 48;
         target.core.status.mixed_port = 7890;
         apply(&mut target, &text);
@@ -288,7 +278,6 @@ mod tests {
         assert_eq!(target.dark_scheme, 1);
         assert_eq!(target.settings.ui_font, "Microsoft YaHei UI");
         assert_eq!(target.settings.ui_font_size, 16.0);
-        assert!(target.settings.compact);
         assert_eq!(target.settings.memory_limit, 96);
         assert!(target.settings.autostart);
         assert!(target.settings.global_hotkey);

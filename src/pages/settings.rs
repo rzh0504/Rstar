@@ -54,17 +54,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 scheme_block(ui, app, false, accent_line);
                 widgets::row_divider(ui);
                 scheme_block(ui, app, true, accent_line);
-                widgets::row_divider(ui);
-                if switch_row(
-                    ui,
-                    &mut app.settings.compact,
-                    false,
-                    "紧凑密度",
-                    None,
-                ) {
-                    let (light, dark) = app.themes();
-                    ui.set_themes(light, dark);
-                }
             });
 
             widgets::settings_group(ui, "字体", |ui| {

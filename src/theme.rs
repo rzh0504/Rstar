@@ -168,7 +168,7 @@ fn shade(c: Color, dark: bool, toward: f32) -> Color {
 }
 
 /// Builds the cpui theme for `scheme` with the light or dark base metrics.
-pub fn cpui_theme(s: &Scheme, compact: bool, font_size: f32) -> Theme {
+pub fn cpui_theme(s: &Scheme, font_size: f32) -> Theme {
     let dark = s.dark;
     let card = Color::hex(s.card);
     let popup = Color::hex(s.popup);
@@ -217,7 +217,7 @@ pub fn cpui_theme(s: &Scheme, compact: bool, font_size: f32) -> Theme {
     theme.accent_foreground = WHITE;
     theme.ring = accent_line.alpha(if dark { 0.4 } else { 0.28 });
     theme.selection = Color::hex(s.selection);
-    if compact { theme.compact() } else { theme }
+    theme
 }
 
 /// Solid frame behind the top bar and around the sidebar and content islands.

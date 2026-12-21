@@ -186,7 +186,6 @@ pub struct Settings {
     pub autostart: bool,
     pub start_minimized: bool,
     pub close_to_tray: bool,
-    pub compact: bool,
     pub global_hotkey: bool,
 }
 
@@ -201,7 +200,6 @@ impl Default for Settings {
             autostart: false,
             start_minimized: false,
             close_to_tray: true,
-            compact: false,
             global_hotkey: false,
         }
     }
@@ -534,12 +532,12 @@ impl Rstar {
 
     pub fn light_theme(&self) -> Theme {
         let scheme = &theme::LIGHT_SCHEMES[self.light_scheme.min(theme::LIGHT_SCHEMES.len() - 1)];
-        theme::cpui_theme(scheme, self.settings.compact, self.settings.ui_font_size)
+        theme::cpui_theme(scheme, self.settings.ui_font_size)
     }
 
     pub fn dark_theme(&self) -> Theme {
         let scheme = &theme::DARK_SCHEMES[self.dark_scheme.min(theme::DARK_SCHEMES.len() - 1)];
-        theme::cpui_theme(scheme, self.settings.compact, self.settings.ui_font_size)
+        theme::cpui_theme(scheme, self.settings.ui_font_size)
     }
 
     pub fn themes(&self) -> (Theme, Theme) {
