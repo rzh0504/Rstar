@@ -27,7 +27,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 if widgets::setting_row(
                     ui,
                     "颜色模式",
-                    Some("跟随系统的浅色 / 深色设置，或固定为其中一种"),
+                    None,
                     app.appearance != Appearance::System,
                     |ui| {
                         let changed = ui
@@ -56,7 +56,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     &mut app.settings.compact,
                     false,
                     "紧凑密度",
-                    "降低控件高度与间距，一屏显示更多内容",
+                    None,
                 ) {
                     let (light, dark) = app.themes();
                     ui.set_themes(light, dark);
@@ -72,7 +72,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 let reset = widgets::setting_row(
                     ui,
                     "界面字号",
-                    Some("界面正文大小，12–18 px，立即生效"),
+                    Some("界面正文大小，12–18 px，修改后立即生效"),
                     modified,
                     |ui| {
                         ui.row().gap(10.0).items_center().children(|ui| {
@@ -128,7 +128,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     &mut app.demo.core.allow_lan,
                     false,
                     "允许局域网连接",
-                    "让同一网络下的其他设备使用本机代理",
+                    None,
                 );
                 widgets::row_divider(ui);
                 if switch_row(
@@ -136,7 +136,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     &mut app.demo.core.system_proxy,
                     true,
                     "系统代理",
-                    "自动配置系统 HTTP 代理",
+                    None,
                 ) {
                     ui.toast(if app.demo.core.system_proxy {
                         "系统代理已开启（演示）"
@@ -150,7 +150,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     &mut app.demo.core.tun,
                     false,
                     "TUN 模式",
-                    "接管全部流量，需要管理员权限",
+                    Some("接管全部流量，需要管理员权限"),
                 ) {
                     let on = app.demo.core.tun;
                     app.demo.push_log(
@@ -181,7 +181,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     &mut app.settings.watchdog,
                     true,
                     "内存看门狗",
-                    "内存吃紧时主动释放空闲连接与缓存",
+                    Some("内存吃紧时主动释放空闲连接与缓存"),
                 );
                 widgets::row_divider(ui);
                 let watchdog_on = app.settings.watchdog;
@@ -190,7 +190,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 let reset = widgets::setting_row(
                     ui,
                     "内存上限",
-                    Some("内核进程的内存预算，单位 MiB"),
+                    None,
                     limit != DEFAULT_MEMORY_LIMIT,
                     |ui| {
                         ui.row().gap(6.0).items_center().children(|ui| {
@@ -210,23 +210,17 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     app.settings.memory_limit = limit;
                 }
                 widgets::row_divider(ui);
-                widgets::setting_row(
-                    ui,
-                    "运行日志",
-                    Some("查看内核实时输出的路由与连接日志"),
-                    false,
-                    |ui| {
-                        if ui
-                            .button("打开日志")
-                            .icon(IconName::Terminal)
-                            .outline()
-                            .small()
-                            .clicked()
-                        {
-                            app.page = Page::Logs;
-                        }
-                    },
-                );
+                widgets::setting_row(ui, "运行日志", None, false, |ui| {
+                    if ui
+                        .button("打开日志")
+                        .icon(IconName::Terminal)
+                        .outline()
+                        .small()
+                        .clicked()
+                    {
+                        app.page = Page::Logs;
+                    }
+                });
             });
 
             widgets::settings_group(ui, "启动与窗口", |ui| {
@@ -235,7 +229,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     &mut app.settings.autostart,
                     false,
                     "开机自启",
-                    "登录系统后自动启动 Rstar",
+                    None,
                 );
                 widgets::row_divider(ui);
                 switch_row(
@@ -243,7 +237,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     &mut app.settings.start_minimized,
                     false,
                     "启动时最小化",
-                    "启动后直接驻留在系统托盘",
+                    Some("启动后隐藏到系统托盘，不显示主窗口"),
                 );
                 widgets::row_divider(ui);
                 switch_row(
@@ -251,13 +245,13 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     &mut app.settings.close_to_tray,
                     true,
                     "关闭时最小化到托盘",
-                    "关闭主窗口后代理继续在后台运行",
+                    None,
                 );
                 widgets::row_divider(ui);
                 widgets::setting_row(
                     ui,
                     "显示主窗口",
-                    Some("在任何应用中唤出或隐藏主窗口"),
+                    Some("全局快捷键：在任何应用中唤出或隐藏主窗口"),
                     false,
                     |ui| {
                         ui.kbd(Shortcut::parse("mod-shift-r").unwrap_or(Shortcut::command('r')));
@@ -284,15 +278,9 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         }
                     });
                 widgets::row_divider(ui);
-                widgets::setting_row(
-                    ui,
-                    "运行方式",
-                    Some("cpui 即时模式框架 · 纯 CPU 渲染，不创建 GPU 上下文"),
-                    false,
-                    |ui| {
-                        ui.badge("目标 < 30 MB");
-                    },
-                );
+                widgets::setting_row(ui, "界面框架", None, false, |ui| {
+                    ui.text("cpui 0.4.3 · 纯 CPU 渲染").text_sm().muted();
+                });
             });
         });
     });
@@ -303,12 +291,12 @@ fn switch_row(
     value: &mut bool,
     default: bool,
     title: &str,
-    desc: &str,
+    tip: Option<&str>,
 ) -> bool {
     let current = *value;
     let mut next = current;
     let mut changed = false;
-    let reset = widgets::setting_row(ui, title, Some(desc), current != default, |ui| {
+    let reset = widgets::setting_row(ui, title, tip, current != default, |ui| {
         changed = ui.switch(&mut next, "").aria_label(title).changed();
     });
     if reset {
@@ -393,7 +381,7 @@ fn font_row(app: &mut Rstar, ui: &mut Ui<'_>) {
     let reset = widgets::setting_row(
         ui,
         "界面字体",
-        Some("重启后生效；可选择已安装字体或输入字体文件路径，留空使用系统默认"),
+        Some("重启后生效；可选择已安装字体，或输入字体文件路径，留空使用系统默认"),
         !app.settings.ui_font.is_empty(),
         |ui| {
             let changed = ui
