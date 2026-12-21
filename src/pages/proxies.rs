@@ -79,7 +79,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 } else if selectable {
                     group
                         .current()
-                        .map(|current| format!("当前 {} · {}", current.name, current.delay.label()))
+                        .map(|current| format!("当前 {}", current.name))
                         .unwrap_or_default()
                 } else {
                     String::new()
