@@ -16,11 +16,8 @@ pub fn stream(api: Api, path: &str, stop: Arc<AtomicBool>, on_text: impl Fn(Stri
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        match connect(&api, path) {
-            Ok(stream) => {
-                let _ = read_frames(stream, &stop, &on_text);
-            }
-            Err(_) => {}
+        if let Ok(stream) = connect(&api, path) {
+            let _ = read_frames(stream, &stop, &on_text);
         }
         if stop.load(Ordering::Relaxed) {
             return;
