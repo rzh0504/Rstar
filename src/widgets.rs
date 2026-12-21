@@ -62,32 +62,82 @@ pub fn page_header(
         });
 }
 
-/// A settings row: the label on the left (with an optional info icon carrying `tip` as a
-/// tooltip) and a control on the right.
+/// Colors of a settings group: the tinted group fill, the rounded row hover fill, and the
+/// hairline between rows (all derived like Winc's group_bg / hover / separator tokens).
+fn group_colors(t: &Theme) -> (Color, Color, Color) {
+    let dark = t.is_dark();
+    let ink = if dark {
+        Color::hex(0xffffff)
+    } else {
+        Color::hex(0x000000)
+    };
+    (
+        t.background.mix(ink, if dark { 0.045 } else { 0.035 }),
+        ink.alpha(if dark { 0.055 } else { 0.05 }),
+        ink.alpha(if dark { 0.075 } else { 0.08 }),
+    )
+}
+
+/// A settings group: a muted title above a borderless rounded fill that lists its rows.
+pub fn settings_group(ui: &mut Ui<'_>, title: &str, rows: impl FnOnce(&mut Ui<'_>)) {
+    let t = ui.theme();
+    let (bg, _, _) = group_colors(&t);
+    ui.column().w_fill().gap(8.0).children(|ui| {
+        ui.text(title).text_sm().muted().font_medium();
+        let group = Style::column()
+            .w_fill()
+            .p(4.0)
+            .bg(bg)
+            .rounded(t.radius_lg + 2.0);
+        ui.container(group).children(rows);
+    });
+}
+
+/// A hairline between the rows of a settings group.
+pub fn row_divider(ui: &mut Ui<'_>) {
+    let t = ui.theme();
+    let (_, _, sep) = group_colors(&t);
+    ui.row().w_fill().px(12.0).children(|ui| {
+        ui.container(Style::row().w_fill().h(1.0).bg(sep));
+    });
+}
+
+/// A row of a settings group: the title (with a "恢复默认" link when `modified`) above an
+/// optional short description, and `control` on the right. Hovering fills a rounded row.
+/// Returns true when reset was clicked.
 pub fn setting_row(
     ui: &mut Ui<'_>,
     title: &str,
-    tip: Option<&str>,
+    desc: Option<&str>,
+    modified: bool,
     control: impl FnOnce(&mut Ui<'_>),
-) {
+) -> bool {
     let t = ui.theme();
-    ui.row()
+    let (_, hover, _) = group_colors(&t);
+    let row = Style::row()
         .w_fill()
-        .gap(16)
+        .gap(16.0)
+        .px(12.0)
+        .py(9.0)
         .items_center()
         .justify_between()
-        .children(|ui| {
-            ui.row().gap(4).items_center().children(|ui| {
+        .rounded(t.radius);
+    let mut reset = false;
+    ui.container(row).hover(|s| s.bg(hover)).children(|ui| {
+        ui.column().gap(2.0).children(|ui| {
+            ui.row().gap(6.0).items_center().children(|ui| {
                 ui.text(title);
-                if let Some(tip) = tip {
-                    ui.icon(IconName::Info)
-                        .size(14.0)
-                        .text_color(t.muted_foreground)
-                        .tooltip(tip);
+                if modified && ui.button("恢复默认").link().small().clicked() {
+                    reset = true;
                 }
             });
-            ui.row().gap(8).items_center().children(control);
+            if let Some(desc) = desc {
+                ui.text(desc).text_sm().muted();
+            }
         });
+        ui.row().gap(8.0).items_center().children(control);
+    });
+    reset
 }
 
 fn star_path(cx: f32, cy: f32, r: f32) -> Path {

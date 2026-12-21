@@ -1,9 +1,9 @@
 use cpui::{Appearance, Color, IconName, Shortcut, Ui};
 
-use crate::app::{Page, Rstar};
+use crate::app::{DEFAULT_UI_FONT_SIZE, Page, Rstar};
 use crate::mock::LogLevel;
 use crate::theme;
-use crate::widgets::{self, CardExt};
+use crate::widgets;
 
 const APPEARANCES: [(Appearance, &str); 3] = [
     (Appearance::System, "跟随系统"),
@@ -11,95 +11,146 @@ const APPEARANCES: [(Appearance, &str); 3] = [
     (Appearance::Dark, "深色"),
 ];
 
+const DEFAULT_PORT: u32 = 7890;
+const DEFAULT_MEMORY_LIMIT: u32 = 48;
+
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let accent_line = {
         let t = ui.theme();
         app.accent_line(&t)
     };
     ui.scroll().fill().children(|ui| {
-        ui.column().w_fill().p(24.0).gap(16.0).children(|ui| {
+        ui.column().w_fill().p(24.0).gap(18.0).children(|ui| {
             widgets::page_header(ui, "设置", "应用外观、代理行为与启动选项", |_ui| {});
 
-            ui.card_flat().children(|ui| {
-                card_title(ui, accent_line, "外观", IconName::Palette);
-
-                widgets::setting_row(ui, "颜色模式", None, |ui| {
-                    let changed = ui
-                        .segmented(&mut app.appearance)
-                        .aria_label("颜色模式")
-                        .children(|group| {
-                            for (value, label) in APPEARANCES {
-                                group.item(value, label);
-                            }
-                        });
-                    if changed {
-                        ui.set_appearance(app.appearance);
-                    }
-                });
-
-                scheme_section(ui, app, false, accent_line);
-                scheme_section(ui, app, true, accent_line);
-
-                if toggle_row(ui, &mut app.settings.compact, "紧凑密度", None) {
+            widgets::settings_group(ui, "外观", |ui| {
+                if widgets::setting_row(
+                    ui,
+                    "颜色模式",
+                    Some("跟随系统的浅色 / 深色设置，或固定为其中一种"),
+                    app.appearance != Appearance::System,
+                    |ui| {
+                        let changed = ui
+                            .segmented(&mut app.appearance)
+                            .aria_label("颜色模式")
+                            .children(|group| {
+                                for (value, label) in APPEARANCES {
+                                    group.item(value, label);
+                                }
+                            });
+                        if changed {
+                            ui.set_appearance(app.appearance);
+                        }
+                    },
+                ) {
+                    app.appearance = Appearance::System;
+                    ui.set_appearance(Appearance::System);
+                }
+                widgets::row_divider(ui);
+                scheme_block(ui, app, false, accent_line);
+                widgets::row_divider(ui);
+                scheme_block(ui, app, true, accent_line);
+                widgets::row_divider(ui);
+                if switch_row(
+                    ui,
+                    &mut app.settings.compact,
+                    false,
+                    "紧凑密度",
+                    "降低控件高度与间距，一屏显示更多内容",
+                ) {
                     let (light, dark) = app.themes();
                     ui.set_themes(light, dark);
                 }
             });
 
-            ui.card_flat().children(|ui| {
-                card_title(ui, accent_line, "字体", IconName::Font);
-
+            widgets::settings_group(ui, "字体", |ui| {
                 font_row(app, ui);
-
-                widgets::setting_row(
+                widgets::row_divider(ui);
+                let mut size = app.settings.ui_font_size;
+                let mut changed = false;
+                let modified = (size - DEFAULT_UI_FONT_SIZE).abs() > 0.01;
+                let reset = widgets::setting_row(
                     ui,
                     "界面字号",
                     Some("界面正文大小，12–18 px，立即生效"),
+                    modified,
                     |ui| {
-                        let mut size = app.settings.ui_font_size;
-                        if ui
-                            .number_input(&mut size, 12.0f32..=18.0)
-                            .w(96.0)
-                            .aria_label("界面字号")
-                            .changed()
-                        {
-                            app.settings.ui_font_size = size.round().clamp(12.0, 18.0);
-                            let (light, dark) = app.themes();
-                            ui.set_themes(light, dark);
-                        }
+                        ui.row().gap(10.0).items_center().children(|ui| {
+                            changed = ui
+                                .slider(&mut size, 12.0f32..=18.0)
+                                .step(1.0)
+                                .w(150.0)
+                                .aria_label("界面字号")
+                                .changed();
+                            ui.text(format!("{:.0} px", size))
+                                .text_sm()
+                                .muted()
+                                .tabular_nums(true)
+                                .w(44.0);
+                        });
                     },
                 );
+                if reset || changed {
+                    app.settings.ui_font_size = if reset {
+                        DEFAULT_UI_FONT_SIZE
+                    } else {
+                        size.round().clamp(12.0, 18.0)
+                    };
+                    let (light, dark) = app.themes();
+                    ui.set_themes(light, dark);
+                }
             });
 
-            ui.card_flat().children(|ui| {
-                card_title(ui, accent_line, "代理", IconName::Globe);
-
-                widgets::setting_row(
+            widgets::settings_group(ui, "代理", |ui| {
+                let mut port = app.demo.core.mixed_port;
+                let mut changed = false;
+                let reset = widgets::setting_row(
                     ui,
                     "混合端口",
                     Some("HTTP 与 SOCKS5 共用的本地端口，默认 7890"),
+                    port != DEFAULT_PORT,
                     |ui| {
-                        ui.number_input(&mut app.demo.core.mixed_port, 1024u32..=65535)
-                            .w(120.0)
-                            .aria_label("混合端口");
+                        changed = ui
+                            .number_input(&mut port, 1024u32..=65535)
+                            .w(116.0)
+                            .aria_label("混合端口")
+                            .changed();
                     },
                 );
-
-                toggle_row(ui, &mut app.demo.core.allow_lan, "允许局域网连接", None);
-
-                if toggle_row(ui, &mut app.demo.core.system_proxy, "系统代理", None) {
+                if reset {
+                    app.demo.core.mixed_port = DEFAULT_PORT;
+                } else if changed {
+                    app.demo.core.mixed_port = port;
+                }
+                widgets::row_divider(ui);
+                switch_row(
+                    ui,
+                    &mut app.demo.core.allow_lan,
+                    false,
+                    "允许局域网连接",
+                    "让同一网络下的其他设备使用本机代理",
+                );
+                widgets::row_divider(ui);
+                if switch_row(
+                    ui,
+                    &mut app.demo.core.system_proxy,
+                    true,
+                    "系统代理",
+                    "自动配置系统 HTTP 代理",
+                ) {
                     ui.toast(if app.demo.core.system_proxy {
                         "系统代理已开启（演示）"
                     } else {
                         "系统代理已关闭（演示）"
                     });
                 }
-
-                if toggle_row(
+                widgets::row_divider(ui);
+                if switch_row(
                     ui,
                     &mut app.demo.core.tun,
+                    false,
                     "TUN 模式",
-                    Some("接管全部流量，需要管理员权限"),
+                    "接管全部流量，需要管理员权限",
                 ) {
                     let on = app.demo.core.tun;
                     app.demo.push_log(
@@ -114,108 +165,164 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 }
             });
 
-            ui.card_flat().children(|ui| {
-                card_title(ui, accent_line, "内核", IconName::Cpu);
-
+            widgets::settings_group(ui, "内核", |ui| {
                 widgets::setting_row(
                     ui,
                     "内核版本",
-                    Some("Concord，由 Rust 编写的代理内核（演示数据）"),
+                    Some("Concord，由 Rust 编写的代理内核"),
+                    false,
                     |ui| {
                         ui.badge("0.1.0 · Mock");
                     },
                 );
-
-                toggle_row(
+                widgets::row_divider(ui);
+                switch_row(
                     ui,
                     &mut app.settings.watchdog,
+                    true,
                     "内存看门狗",
-                    Some("内存吃紧时主动释放空闲连接与缓存"),
+                    "内存吃紧时主动释放空闲连接与缓存",
                 );
-                let enabled = app.settings.watchdog;
-                widgets::setting_row(
+                widgets::row_divider(ui);
+                let watchdog_on = app.settings.watchdog;
+                let mut limit = app.settings.memory_limit;
+                let mut changed = false;
+                let reset = widgets::setting_row(
                     ui,
                     "内存上限",
                     Some("内核进程的内存预算，单位 MiB"),
+                    limit != DEFAULT_MEMORY_LIMIT,
                     |ui| {
-                        ui.number_input(&mut app.settings.memory_limit, 16u32..=512)
-                            .w(120.0)
-                            .aria_label("内存上限")
-                            .disabled(!enabled);
+                        ui.row().gap(6.0).items_center().children(|ui| {
+                            changed = ui
+                                .number_input(&mut limit, 16u32..=512)
+                                .w(116.0)
+                                .aria_label("内存上限")
+                                .disabled(!watchdog_on)
+                                .changed();
+                            ui.text("MiB").text_sm().muted();
+                        });
                     },
                 );
-
-                widgets::setting_row(ui, "运行日志", None, |ui| {
-                    if ui
-                        .button("打开日志")
-                        .icon(IconName::Terminal)
-                        .outline()
-                        .small()
-                        .clicked()
-                    {
-                        app.page = Page::Logs;
-                    }
-                });
+                if reset {
+                    app.settings.memory_limit = DEFAULT_MEMORY_LIMIT;
+                } else if changed {
+                    app.settings.memory_limit = limit;
+                }
+                widgets::row_divider(ui);
+                widgets::setting_row(
+                    ui,
+                    "运行日志",
+                    Some("查看内核实时输出的路由与连接日志"),
+                    false,
+                    |ui| {
+                        if ui
+                            .button("打开日志")
+                            .icon(IconName::Terminal)
+                            .outline()
+                            .small()
+                            .clicked()
+                        {
+                            app.page = Page::Logs;
+                        }
+                    },
+                );
             });
 
-            ui.card_flat().children(|ui| {
-                card_title(ui, accent_line, "启动与窗口", IconName::Monitor);
-
-                toggle_row(ui, &mut app.settings.autostart, "开机自启", None);
-                toggle_row(ui, &mut app.settings.start_minimized, "启动时最小化", None);
-                toggle_row(
+            widgets::settings_group(ui, "启动与窗口", |ui| {
+                switch_row(
+                    ui,
+                    &mut app.settings.autostart,
+                    false,
+                    "开机自启",
+                    "登录系统后自动启动 Rstar",
+                );
+                widgets::row_divider(ui);
+                switch_row(
+                    ui,
+                    &mut app.settings.start_minimized,
+                    false,
+                    "启动时最小化",
+                    "启动后直接驻留在系统托盘",
+                );
+                widgets::row_divider(ui);
+                switch_row(
                     ui,
                     &mut app.settings.close_to_tray,
+                    true,
                     "关闭时最小化到托盘",
-                    Some("关闭主窗口后代理继续在后台运行"),
+                    "关闭主窗口后代理继续在后台运行",
                 );
-
+                widgets::row_divider(ui);
                 widgets::setting_row(
                     ui,
                     "显示主窗口",
-                    Some("全局快捷键：在任何应用中唤出或隐藏主窗口"),
+                    Some("在任何应用中唤出或隐藏主窗口"),
+                    false,
                     |ui| {
                         ui.kbd(Shortcut::parse("mod-shift-r").unwrap_or(Shortcut::command('r')));
                     },
                 );
             });
 
-            ui.card_flat().children(|ui| {
-                card_title(ui, accent_line, "关于", IconName::Info);
-                ui.row().gap(12.0).items_center().children(|ui| {
-                    ui.add(widgets::BrandMark { size: 40.0 });
-                    ui.column().gap(2.0).children(|ui| {
-                        ui.text("Rstar").font_semibold().text_size(16.0);
-                        ui.text("0.1.0 · Mock 预览").text_sm().muted();
+            widgets::settings_group(ui, "关于", |ui| {
+                ui.row()
+                    .w_fill()
+                    .px(12.0)
+                    .py(10.0)
+                    .gap(12.0)
+                    .items_center()
+                    .children(|ui| {
+                        ui.add(widgets::BrandMark { size: 36.0 });
+                        ui.column().gap(2.0).children(|ui| {
+                            ui.text("Rstar").font_semibold().text_size(15.0);
+                            ui.text("0.1.0 · Mock 预览").text_sm().muted();
+                        });
+                        ui.spacer();
+                        if ui.button("检查更新").outline().small().clicked() {
+                            ui.toast("当前已是最新版本（演示）").success();
+                        }
                     });
-                    ui.spacer();
-                    if ui.button("检查更新").outline().small().clicked() {
-                        ui.toast("当前已是最新版本（演示）").success();
-                    }
-                });
-                ui.text(
-                    "轻量级代理客户端。界面基于 cpui 即时模式框架，纯 CPU 渲染，不创建 GPU 上下文。",
-                )
-                .text_sm()
-                .muted();
-                ui.row().gap(8.0).children(|ui| {
-                    ui.badge("CPU 渲染");
-                    ui.badge("无 GPU 上下文");
-                    ui.badge("目标 < 30 MB");
-                });
+                widgets::row_divider(ui);
+                widgets::setting_row(
+                    ui,
+                    "运行方式",
+                    Some("cpui 即时模式框架 · 纯 CPU 渲染，不创建 GPU 上下文"),
+                    false,
+                    |ui| {
+                        ui.badge("目标 < 30 MB");
+                    },
+                );
             });
         });
     });
 }
 
-fn card_title(ui: &mut Ui<'_>, accent: Color, title: &str, icon: IconName) {
-    ui.row().items_center().gap(8.0).children(|ui| {
-        ui.icon(icon).size(16.0).text_color(accent);
-        ui.text(title).font_semibold().text_size(15.0);
+fn switch_row(
+    ui: &mut Ui<'_>,
+    value: &mut bool,
+    default: bool,
+    title: &str,
+    desc: &str,
+) -> bool {
+    let current = *value;
+    let mut next = current;
+    let mut changed = false;
+    let reset = widgets::setting_row(ui, title, Some(desc), current != default, |ui| {
+        changed = ui.switch(&mut next, "").aria_label(title).changed();
     });
+    if reset {
+        *value = default;
+        true
+    } else if changed {
+        *value = next;
+        true
+    } else {
+        false
+    }
 }
 
-fn scheme_section(ui: &mut Ui<'_>, app: &mut Rstar, dark: bool, accent_line: Color) {
+fn scheme_block(ui: &mut Ui<'_>, app: &mut Rstar, dark: bool, accent_line: Color) {
     let (title, list) = if dark {
         ("深色配色", &theme::DARK_SCHEMES[..])
     } else {
@@ -223,8 +330,14 @@ fn scheme_section(ui: &mut Ui<'_>, app: &mut Rstar, dark: bool, accent_line: Col
     };
     let current = if dark { app.dark_scheme } else { app.light_scheme };
     let mut picked: Option<usize> = None;
-    ui.column().w_fill().gap(8.0).pt(2.0).children(|ui| {
-        ui.text(title).text_sm().muted().font_medium();
+    let mut reset = false;
+    ui.column().w_fill().px(12.0).py(10.0).gap(10.0).children(|ui| {
+        ui.row().gap(6.0).items_center().children(|ui| {
+            ui.text(title);
+            if current != 0 && ui.button("恢复默认").link().small().clicked() {
+                reset = true;
+            }
+        });
         ui.flow().w_fill().gap(10.0).children(|ui| {
             for (i, scheme) in list.iter().enumerate() {
                 let tile = widgets::SchemeTile {
@@ -238,7 +351,8 @@ fn scheme_section(ui: &mut Ui<'_>, app: &mut Rstar, dark: bool, accent_line: Col
             }
         });
     });
-    if let Some(i) = picked
+    let target = if reset { Some(0) } else { picked };
+    if let Some(i) = target
         && i != current
     {
         if dark {
@@ -249,19 +363,6 @@ fn scheme_section(ui: &mut Ui<'_>, app: &mut Rstar, dark: bool, accent_line: Col
         let (light, dark_theme) = app.themes();
         ui.set_themes(light, dark_theme);
     }
-}
-
-fn toggle_row(ui: &mut Ui<'_>, value: &mut bool, title: &str, tip: Option<&str>) -> bool {
-    let mut next = *value;
-    let mut changed = false;
-    let label = title.to_string();
-    widgets::setting_row(ui, title, tip, |ui| {
-        changed = ui.switch(&mut next, "").aria_label(label).changed();
-    });
-    if changed {
-        *value = next;
-    }
-    changed
 }
 
 fn is_path_like(text: &str) -> bool {
@@ -289,10 +390,11 @@ fn font_row(app: &mut Rstar, ui: &mut Ui<'_>) {
     }
     let mut created: Option<String> = None;
     let mut picked: Option<String> = None;
-    widgets::setting_row(
+    let reset = widgets::setting_row(
         ui,
         "界面字体",
-        Some("重启后生效；可选择已安装字体，或输入字体文件路径；留空使用系统默认"),
+        Some("重启后生效；可选择已安装字体或输入字体文件路径，留空使用系统默认"),
+        !app.settings.ui_font.is_empty(),
         |ui| {
             let changed = ui
                 .combobox(&mut shown, &options)
@@ -306,6 +408,11 @@ fn font_row(app: &mut Rstar, ui: &mut Ui<'_>) {
             }
         },
     );
+    if reset {
+        app.settings.ui_font.clear();
+        ui.toast("界面字体已恢复为系统默认，重启后生效");
+        return;
+    }
     let Some(choice) = created.or(picked) else {
         return;
     };
