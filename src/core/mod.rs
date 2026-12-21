@@ -369,8 +369,19 @@ impl Core {
         }
     }
 
-    pub fn set_poll_active(&self, active: bool) {
-        self.poll_active.store(active, Ordering::Relaxed);
+    pub fn set_poll_active(&mut self, active: bool) {
+        let was = self.poll_active.swap(active, Ordering::Relaxed);
+        if active && !was {
+            self.spawn(|shared| {
+                if let Ok(value) = shared.api.get("/connections") {
+                    let (items, memory) = parse_connections(&value);
+                    shared.emit(Event::Connections {
+                        items,
+                        memory_bytes: memory,
+                    });
+                }
+            });
+        }
     }
 
     pub fn refresh_rules_now(&mut self) {
@@ -1291,6 +1302,9 @@ fn spawn_ws_threads(shared: &Arc<Shared>) {
             "/connections",
             conn_shared.stop.clone(),
             move |text| {
+                if !emit.poll_active.load(Ordering::Relaxed) {
+                    return;
+                }
                 if let Ok(value) = serde_json::from_str::<Value>(&text) {
                     let (items, memory) = parse_connections(&value);
                     emit.emit(Event::Connections {
