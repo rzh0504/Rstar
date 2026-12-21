@@ -24,10 +24,11 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             .map(|stem| stem.to_string_lossy().into_owned())
             .unwrap_or_default();
         match std::fs::read_to_string(&path) {
-            Ok(content) => match app.core.import_local_profile(name, content) {
-                Ok(()) => app.notify_success("已导入本地配置"),
-                Err(e) => app.notify_error(format!("导入本地配置失败：{e}")),
-            },
+            Ok(content) => {
+                if let Err(e) = app.core.import_local_profile(name, content) {
+                    app.notify_error(format!("导入本地配置失败：{e}"));
+                }
+            }
             Err(e) => app.notify_error(format!("读取配置文件失败：{e}")),
         }
     } else if let Some(FileDialogOutcome::Unavailable) = ui.file_dialog_outcome("import_local_profile") {
@@ -81,7 +82,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             });
             if update_all {
                 app.core.update_all_profiles();
-                app.notify_info("开始更新全部订阅");
             }
             if open_local_input {
                 app.profile_ui.local_name.clear();
@@ -347,7 +347,6 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
             app.profile_ui.import_tried = false;
             app.core.import_profile(name, url);
             ui.close_dialog("import_profile");
-            app.notify_info("正在导入订阅…");
         }
     }
     if cancel {
@@ -422,7 +421,6 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
                     app.profile_ui.local_name.clear();
                     app.profile_ui.local_error = None;
                     ui.close_dialog("local_profile_input");
-                    app.notify_info("正在导入本地配置…");
                 }
                 Err(e) => {
                     app.profile_ui.local_error = Some(e);
@@ -513,7 +511,6 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
                 {
                     Ok(()) => {
                         ui.close_dialog("edit_profile");
-                        app.notify_success("订阅信息已更新");
                     }
                     Err(e) => {
                         state.error = Some(e);
@@ -549,7 +546,6 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
         if confirmed {
             app.core.delete_profile(id);
             app.profile_ui.deleting = None;
-            app.notify_success(format!("已删除订阅「{name}」"));
         } else if ui.dialog_dismissed("delete_profile") {
             app.profile_ui.deleting = None;
         }

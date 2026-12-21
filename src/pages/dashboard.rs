@@ -141,7 +141,6 @@ fn mode_card(app: &mut Rstar, ui: &mut Ui<'_>) {
         let description = mode.description();
         if changed {
             app.core.set_mode(mode);
-            app.notify_info(format!("已切换为{}模式", mode.label()));
         }
         ui.text(description).text_sm().muted();
         ui.separator();

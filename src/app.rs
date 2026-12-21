@@ -483,7 +483,6 @@ impl Rstar {
         self.update_checking = false;
         match result {
             Ok(Some(info)) => {
-                self.notify_success(format!("发现新版本 v{}", info.version));
                 self.update_info = Some(info);
             }
             Ok(None) => self.notify_success("当前已是最新版本"),
@@ -846,17 +845,8 @@ impl App for Rstar {
 
         self.flush_pending_settings(self.page != Page::Settings, ui);
 
-        match self.sync_system_proxy() {
-            Ok(SyncOutcome::Applied) => {
-                self.notify_info("系统代理已开启");
-            }
-            Ok(SyncOutcome::Restored) => {
-                self.notify_info("系统代理已关闭");
-            }
-            Ok(_) => {}
-            Err(message) => {
-                self.notify_error(message);
-            }
+        if let Err(message) = self.sync_system_proxy() {
+            self.notify_error(message);
         }
 
         self.drain_core();
@@ -916,15 +906,8 @@ impl App for Rstar {
         self.drain_core();
         self.poll_update();
         self.flush_due_pending_settings();
-        match self.sync_system_proxy() {
-            Ok(SyncOutcome::Applied) => {
-                self.push_notice("已自动接管系统代理", NoticeKind::Info);
-            }
-            Ok(SyncOutcome::Restored) => {
-                self.push_notice("系统代理已还原", NoticeKind::Info);
-            }
-            Ok(_) => {}
-            Err(message) => self.push_notice(message, NoticeKind::Error),
+        if let Err(message) = self.sync_system_proxy() {
+            self.push_notice(message, NoticeKind::Error);
         }
         let mut poll_active =
             app.is_window_visible(Window::MAIN) && !app.is_window_minimized(Window::MAIN);

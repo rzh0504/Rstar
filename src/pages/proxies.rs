@@ -178,7 +178,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
 
     if test_all {
         app.core.test_all();
-        app.notify_info("已开始测速全部节点");
     }
     if let Some(gi) = toggle_group {
         let name = app.core.groups[gi].name.clone();

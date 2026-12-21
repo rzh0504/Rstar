@@ -173,7 +173,6 @@ enum Event {
         groups: Vec<String>,
         nodes: Vec<String>,
         error: Option<String>,
-        all_timeout: bool,
     },
     ProfileUpdated {
         id: u64,
@@ -581,7 +580,6 @@ impl Core {
                     groups,
                     nodes,
                     error,
-                    all_timeout,
                 } => {
                     for group in &groups {
                         self.testing.remove(group);
@@ -598,17 +596,6 @@ impl Core {
                         notices.push(Notice {
                             message,
                             kind: NoticeKind::Error,
-                        });
-                    } else if groups.len() == 1 {
-                        let suffix = if all_timeout { "（全部超时）" } else { "" };
-                        notices.push(Notice {
-                            message: format!("「{}」测速完成{suffix}", groups[0]),
-                            kind: NoticeKind::Info,
-                        });
-                    } else if !groups.is_empty() {
-                        notices.push(Notice {
-                            message: "全部节点测速完成".into(),
-                            kind: NoticeKind::Info,
                         });
                     }
                 }
@@ -639,19 +626,19 @@ impl Core {
                                     profile.name = name.trim().to_string();
                                 }
                                 profiles_dirty = true;
-                                let verb = if remove_on_fail { "已导入" } else { "已更新" };
-                                match upd.apply_error {
-                                    Some(err) => notices.push(Notice {
+                                if let Some(err) = upd.apply_error {
+                                    notices.push(Notice {
                                         message: format!(
                                             "订阅「{}」已保存，但应用失败：{err}",
                                             profile.name
                                         ),
                                         kind: NoticeKind::Warning,
-                                    }),
-                                    None => notices.push(Notice {
-                                        message: format!("订阅「{}」{verb}", profile.name),
+                                    });
+                                } else if remove_on_fail {
+                                    notices.push(Notice {
+                                        message: format!("订阅「{}」已导入", profile.name),
                                         kind: NoticeKind::Success,
-                                    }),
+                                    });
                                 }
                             }
                             self.auto_retry.remove(&id);
@@ -701,20 +688,11 @@ impl Core {
                 }
                 Event::ProfileActivated { id, result } => match result {
                     Ok(()) => {
-                        if let Some(name) = self
-                            .profiles
-                            .iter()
-                            .find(|p| p.id == id)
-                            .map(|p| p.name.clone())
-                        {
+                        if self.profiles.iter().any(|p| p.id == id) {
                             for profile in &mut self.profiles {
                                 profile.active = profile.id == id;
                             }
                             profiles_dirty = true;
-                            notices.push(Notice {
-                                message: format!("已切换到订阅「{name}」"),
-                                kind: NoticeKind::Info,
-                            });
                         }
                     }
                     Err(message) => notices.push(Notice {
@@ -997,13 +975,7 @@ impl Core {
         self.enqueue_config(move |shared| {
             shared.update_runtime(|rt| rt.unified_delay = enabled);
             match reload_active(&shared) {
-                Ok(()) => {
-                    shared.emit(Event::Toast {
-                        message: "内核配置已重新加载".into(),
-                        kind: NoticeKind::Info,
-                    });
-                    refresh_now(&shared);
-                }
+                Ok(()) => refresh_now(&shared),
                 Err(e) => shared.emit(Event::Toast {
                     message: format!("应用内核设置失败：{e}"),
                     kind: NoticeKind::Error,
@@ -1019,13 +991,7 @@ impl Core {
                 rt.memory_limit_mb = limit_mb;
             });
             match reload_active(&shared) {
-                Ok(()) => {
-                    shared.emit(Event::Toast {
-                        message: "内核配置已重新加载".into(),
-                        kind: NoticeKind::Info,
-                    });
-                    refresh_now(&shared);
-                }
+                Ok(()) => refresh_now(&shared),
                 Err(e) => shared.emit(Event::Toast {
                     message: format!("应用内核设置失败：{e}"),
                     kind: NoticeKind::Error,
@@ -1286,7 +1252,7 @@ impl Core {
         fs::read_to_string(self.paths.script_file(id)).unwrap_or_default()
     }
 
-    pub fn save_profile_override(&mut self, id: u64, content: String) -> Result<bool, String> {
+    pub fn save_profile_override(&mut self, id: u64, content: String) -> Result<(), String> {
         if !self.profiles.iter().any(|p| p.id == id) {
             return Err("订阅不存在".into());
         }
@@ -1304,10 +1270,11 @@ impl Core {
         } else {
             "覆写配置已保存"
         };
-        Ok(self.notify_extension_saved(active, saved))
+        self.reload_extension_if_active(active, saved);
+        Ok(())
     }
 
-    pub fn save_profile_script(&mut self, id: u64, content: String) -> Result<bool, String> {
+    pub fn save_profile_script(&mut self, id: u64, content: String) -> Result<(), String> {
         if !self.profiles.iter().any(|p| p.id == id) {
             return Err("订阅不存在".into());
         }
@@ -1325,7 +1292,8 @@ impl Core {
         } else {
             "扩展脚本已保存"
         };
-        Ok(self.notify_extension_saved(active, saved))
+        self.reload_extension_if_active(active, saved);
+        Ok(())
     }
 
     fn write_profile_extension(
@@ -1344,31 +1312,15 @@ impl Core {
         profiles::write_atomic(&file, content)
     }
 
-    fn notify_extension_saved(&mut self, active: bool, saved: &'static str) -> bool {
+    fn reload_extension_if_active(&mut self, active: bool, saved: &'static str) {
         if active && self.status.running && self.shared.is_some() {
             self.enqueue_config(move |shared| match reload_active(&shared) {
-                Ok(()) => {
-                    shared.emit(Event::Toast {
-                        message: format!("{saved}并应用"),
-                        kind: NoticeKind::Success,
-                    });
-                    refresh_now(&shared);
-                }
+                Ok(()) => refresh_now(&shared),
                 Err(e) => shared.emit(Event::Toast {
                     message: format!("{saved}，但应用失败：{e}"),
                     kind: NoticeKind::Warning,
                 }),
             });
-            return true;
-        }
-        if let Some(shared) = &self.shared {
-            shared.emit(Event::Toast {
-                message: saved.to_string(),
-                kind: NoticeKind::Success,
-            });
-            true
-        } else {
-            false
         }
     }
 
@@ -2168,7 +2120,6 @@ fn spawn_test_task(shared: Arc<Shared>, groups: Vec<String>, nodes: Vec<String>)
         let queue = Arc::new(Mutex::new(VecDeque::from(nodes)));
         let fatal = Arc::new(Mutex::new(None::<String>));
         let aborted = Arc::new(AtomicBool::new(false));
-        let successes = Arc::new(AtomicU64::new(0));
         let workers = queue
             .lock()
             .map(|q| q.len())
@@ -2180,7 +2131,6 @@ fn spawn_test_task(shared: Arc<Shared>, groups: Vec<String>, nodes: Vec<String>)
             let queue = queue.clone();
             let fatal = fatal.clone();
             let aborted = aborted.clone();
-            let successes = successes.clone();
             if let Ok(handle) = thread::Builder::new()
                 .stack_size(256 * 1024)
                 .spawn(move || {
@@ -2193,12 +2143,7 @@ fn spawn_test_task(shared: Arc<Shared>, groups: Vec<String>, nodes: Vec<String>)
                             break;
                         };
                         match probe_node_delay(&shared.api, &node) {
-                            Ok(delay) => {
-                                if !matches!(delay, Delay::Timeout) {
-                                    successes.fetch_add(1, Ordering::Relaxed);
-                                }
-                                shared.emit(Event::TestNode { node, delay });
-                            }
+                            Ok(delay) => shared.emit(Event::TestNode { node, delay }),
                             Err(message) => {
                                 if let Ok(mut guard) = fatal.lock()
                                     && guard.is_none()
@@ -2222,12 +2167,10 @@ fn spawn_test_task(shared: Arc<Shared>, groups: Vec<String>, nodes: Vec<String>)
             return;
         }
         let error = fatal.lock().ok().and_then(|mut guard| guard.take());
-        let all_timeout = successes.load(Ordering::Relaxed) == 0;
         shared.emit(Event::TestDone {
             groups,
             nodes: cleanup_nodes,
             error,
-            all_timeout,
         });
     });
 }

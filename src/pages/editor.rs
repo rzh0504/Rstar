@@ -316,25 +316,13 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
         _ => {}
     }
     if save {
-        let cleared = state.editor.text.trim().is_empty();
         let content = state.editor.text.clone();
         let result = match state.kind {
             EditorKind::Override => app.core.save_profile_override(state.profile_id, content),
             EditorKind::Script => app.core.save_profile_script(state.profile_id, content),
         };
         match result {
-            Ok(notified) => {
-                if !notified {
-                    let saved = match (state.kind, cleared) {
-                        (EditorKind::Override, true) => "覆写配置已清除",
-                        (EditorKind::Override, false) => "覆写配置已保存",
-                        (EditorKind::Script, true) => "扩展脚本已清除",
-                        (EditorKind::Script, false) => "扩展脚本已保存",
-                    };
-                    app.notify_success(saved);
-                }
-                close_editor = true;
-            }
+            Ok(()) => close_editor = true,
             Err(e) => {
                 state.error = Some(e);
             }
