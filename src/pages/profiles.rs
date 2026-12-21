@@ -62,10 +62,11 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             for profile in &app.core.profiles {
                 let active = profile.active;
                 let updating = profile.updating;
-                widgets::card_flat(
-                    ui,
-                    active.then_some(t.accent.alpha(0.5)),
-                    |ui| {
+                ui.key(profile.id, |ui| {
+                    widgets::card_flat(
+                        ui,
+                        active.then_some(t.accent.alpha(0.5)),
+                        |ui| {
                         ui.row()
                             .w_fill()
                             .items_start()
@@ -194,6 +195,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             });
                     },
                 );
+                });
             }
         });
     });
