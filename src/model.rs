@@ -156,6 +156,8 @@ pub struct Profile {
     pub interval_hours: u32,
     pub active: bool,
     pub updating: bool,
+    pub has_override: bool,
+    pub has_script: bool,
 }
 
 impl Profile {

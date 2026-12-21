@@ -4,8 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use rquickjs::{CatchResultExt, Context, Runtime};
+use serde_json::{Map, Value, json};
 
 use crate::model::{Profile, now_unix};
 use crate::store;
@@ -40,6 +42,14 @@ impl Paths {
 
     pub fn profile_file(&self, id: u64) -> PathBuf {
         self.profiles_dir.join(format!("{id}.yaml"))
+    }
+
+    pub fn override_file(&self, id: u64) -> PathBuf {
+        self.profiles_dir.join(format!("{id}.override.yaml"))
+    }
+
+    pub fn script_file(&self, id: u64) -> PathBuf {
+        self.profiles_dir.join(format!("{id}.js"))
     }
 
     pub fn core_config(&self) -> PathBuf {
@@ -80,6 +90,8 @@ pub fn ensure_loaded(paths: &Paths) -> Vec<Profile> {
             interval_hours: 0,
             active: true,
             updating: false,
+            has_override: false,
+            has_script: false,
         });
         save(paths, &profiles);
     }
@@ -134,6 +146,8 @@ fn read_meta(paths: &Paths) -> Vec<Profile> {
                 .unwrap_or(0) as u32,
             active: item.get("active").and_then(Value::as_bool).unwrap_or(false),
             updating: false,
+            has_override: paths.override_file(id).is_file(),
+            has_script: paths.script_file(id).is_file(),
         });
     }
     out
@@ -186,6 +200,170 @@ pub fn build_core_config(profile_yaml: &str, cfg: &RuntimeConfig) -> String {
         ),
     ];
     inject_managed(profile_yaml, &managed)
+}
+
+/// Builds the core config after applying the profile's override YAML and JS script.
+pub fn build_core_config_with(
+    profile_yaml: &str,
+    override_yaml: &str,
+    script: &str,
+    cfg: &RuntimeConfig,
+) -> Result<String, String> {
+    let prepared = prepare_profile_yaml(profile_yaml, override_yaml, script)?;
+    Ok(build_core_config(&prepared, cfg))
+}
+
+const SCRIPT_TIMEOUT: Duration = Duration::from_millis(2000);
+
+fn parse_yaml_value(text: &str, label: &str) -> Result<Value, String> {
+    serde_saphyr::from_str::<Value>(text).map_err(|e| format!("{label}解析失败：{e}"))
+}
+
+/// Parses and validates an override YAML document.
+pub fn validate_override_yaml(override_yaml: &str) -> Result<(), String> {
+    if override_yaml.trim().is_empty() {
+        return Ok(());
+    }
+    let patch = parse_yaml_value(override_yaml, "覆写配置")?;
+    let Some(patch) = patch.as_object() else {
+        return Err("覆写配置顶层必须是 YAML 映射".into());
+    };
+    for (key, value) in patch {
+        if key.starts_with("prepend-") || key.starts_with("append-") {
+            if key.len() <= "prepend-".len() {
+                return Err(format!("覆写配置：{key} 缺少目标字段名"));
+            }
+            if !value.is_array() {
+                return Err(format!("覆写配置：{key} 必须是列表"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks that a script parses without running its body.
+pub fn validate_script_syntax(script: &str) -> Result<(), String> {
+    if script.trim().is_empty() {
+        return Ok(());
+    }
+    let runtime = Runtime::new().map_err(|e| format!("扩展脚本初始化失败：{e}"))?;
+    let context = Context::full(&runtime).map_err(|e| format!("扩展脚本初始化失败：{e}"))?;
+    context.with(|ctx| {
+        ctx.compile(script.to_string(), "profile.js", false)
+            .catch(&ctx)
+            .map_err(|e| format!("扩展脚本语法错误：{e}"))
+    })
+}
+
+/// Applies override YAML and the JS script to a profile YAML document, returning YAML text.
+pub fn prepare_profile_yaml(
+    profile_yaml: &str,
+    override_yaml: &str,
+    script: &str,
+) -> Result<String, String> {
+    let has_override = !override_yaml.trim().is_empty();
+    let has_script = !script.trim().is_empty();
+    if !has_override && !has_script {
+        return Ok(profile_yaml.to_string());
+    }
+    let base = parse_yaml_value(profile_yaml, "订阅配置")?;
+    let Some(base) = base.as_object() else {
+        return Err("订阅配置顶层必须是 YAML 映射".into());
+    };
+    let mut config = base.clone();
+    if has_override {
+        let patch = parse_yaml_value(override_yaml, "覆写配置")?;
+        let Some(patch) = patch.as_object() else {
+            return Err("覆写配置顶层必须是 YAML 映射".into());
+        };
+        merge_override(&mut config, patch)?;
+    }
+    let mut merged = Value::Object(config);
+    if has_script {
+        let input = serde_json::to_string(&merged)
+            .map_err(|e| format!("序列化订阅配置失败：{e}"))?;
+        let output = run_script(&input, script)?;
+        let value: Value = serde_json::from_str(&output)
+            .map_err(|e| format!("扩展脚本返回值无法解析：{e}"))?;
+        if !value.is_object() {
+            return Err("扩展脚本必须返回配置对象".into());
+        }
+        merged = value;
+    }
+    serde_saphyr::to_string(&merged).map_err(|e| format!("生成 YAML 失败：{e}"))
+}
+
+fn merge_override(base: &mut Map<String, Value>, patch: &Map<String, Value>) -> Result<(), String> {
+    for (key, value) in patch {
+        if !key.starts_with("prepend-") && !key.starts_with("append-") {
+            base.insert(key.clone(), value.clone());
+        }
+    }
+    for (key, value) in patch {
+        if let Some(target) = key.strip_prefix("prepend-") {
+            let Some(items) = value.as_array() else {
+                return Err(format!("覆写配置：{key} 必须是列表"));
+            };
+            merge_list(base, target, items, true)?;
+        }
+    }
+    for (key, value) in patch {
+        if let Some(target) = key.strip_prefix("append-") {
+            let Some(items) = value.as_array() else {
+                return Err(format!("覆写配置：{key} 必须是列表"));
+            };
+            merge_list(base, target, items, false)?;
+        }
+    }
+    Ok(())
+}
+
+fn merge_list(
+    base: &mut Map<String, Value>,
+    target: &str,
+    items: &[Value],
+    prepend: bool,
+) -> Result<(), String> {
+    let entry = base
+        .entry(target.to_string())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let Some(existing) = entry.as_array_mut() else {
+        return Err(format!("覆写配置：{target} 不是列表，无法前插/追加"));
+    };
+    if prepend {
+        let mut merged = items.to_vec();
+        merged.append(existing);
+        *existing = merged;
+    } else {
+        existing.extend(items.iter().cloned());
+    }
+    Ok(())
+}
+
+fn run_script(config_json: &str, script: &str) -> Result<String, String> {
+    let runtime = Runtime::new().map_err(|e| format!("扩展脚本初始化失败：{e}"))?;
+    let deadline = Instant::now() + SCRIPT_TIMEOUT;
+    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
+    let context = Context::full(&runtime).map_err(|e| format!("扩展脚本初始化失败：{e}"))?;
+    context.with(|ctx| {
+        ctx.globals()
+            .set("__rstar_config", config_json.to_string())
+            .map_err(|e| format!("扩展脚本初始化失败：{e}"))?;
+        let code = format!(
+            "(function() {{\n{script}\nconst config = JSON.parse(__rstar_config);\nif (typeof main === 'function') {{\nconst result = main(config);\nreturn JSON.stringify(result === undefined || result === null ? config : result);\n}}\nreturn JSON.stringify(config);\n}})()"
+        );
+        match ctx.eval::<String, _>(code).catch(&ctx) {
+            Ok(out) => Ok(out),
+            Err(e) => {
+                let message = e.to_string();
+                if message.to_ascii_lowercase().contains("interrupt") {
+                    Err("扩展脚本执行超时（超过 2 秒）".into())
+                } else {
+                    Err(format!("扩展脚本执行失败：{message}"))
+                }
+            }
+        }
+    })
 }
 
 /// Replaces or prepends the given top-level scalar keys, leaving the rest of the YAML intact.
@@ -571,6 +749,39 @@ mod tests {
         let yaml = "mixed-port: 7890\nproxies:\n  - name: a\n    type: ss\n  - name: b\n    type: vmess\nrules:\n  - MATCH,DIRECT\n";
         assert_eq!(count_proxies(yaml), 2);
         assert_eq!(count_proxies("rules:\n  - MATCH,DIRECT\n"), 0);
+    }
+
+    #[test]
+    fn merges_override_and_runs_script() {
+        let profile = "proxies:\n  - name: a\n    type: ss\nrules:\n  - MATCH,DIRECT\ndns:\n  enable: false\n";
+        let override_yaml = "dns:\n  enable: true\nprepend-rules:\n  - DOMAIN-SUFFIX,example.com,DIRECT\nappend-proxies:\n  - name: b\n    type: ss\n";
+        let script = "function main(config) { config['mode'] = 'global'; config.rules.push('MATCH,REJECT'); return config; }";
+        let out = prepare_profile_yaml(profile, override_yaml, script).unwrap();
+        let value: Value = serde_saphyr::from_str(&out).unwrap();
+        assert_eq!(value["dns"]["enable"], true);
+        assert_eq!(value["mode"], "global");
+        let rules = value["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0], "DOMAIN-SUFFIX,example.com,DIRECT");
+        assert_eq!(rules[1], "MATCH,DIRECT");
+        assert_eq!(rules[2], "MATCH,REJECT");
+        assert_eq!(value["proxies"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn validates_override_and_script_errors() {
+        assert!(validate_override_yaml("rules:\n  - MATCH,DIRECT\n").is_ok());
+        assert!(validate_override_yaml("- a\n- b\n").is_err());
+        assert!(validate_override_yaml("prepend-rules: not-a-list\n").is_err());
+        assert!(validate_override_yaml("append-proxies:\n  name: a\n").is_err());
+        assert!(validate_script_syntax("function main(config {").is_err());
+        let err = prepare_profile_yaml(
+            "rules:\n  - MATCH,DIRECT\n",
+            "",
+            "function main(config) { throw new Error('boom'); }",
+        )
+        .unwrap_err();
+        assert!(err.contains("boom"), "{err}");
     }
 
     #[test]

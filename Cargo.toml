@@ -6,7 +6,9 @@ edition = "2024"
 [dependencies]
 cpui = "0.4.3"
 cpui-render = "0.4.3"
+rquickjs = { package = "quickjs-jit", version = "=0.14.2" }
 serde_json = { version = "1", features = ["preserve_order"] }
+serde-saphyr = "1.3.0"
 
 [profile.dev]
 opt-level = 1

@@ -291,7 +291,21 @@ impl Core {
         };
         let profile_yaml = fs::read_to_string(self.paths.profile_file(active_id))
             .unwrap_or_else(|_| profiles::DEFAULT_PROFILE_YAML.to_string());
-        let config_text = profiles::build_core_config(&profile_yaml, &runtime);
+        let override_yaml =
+            fs::read_to_string(self.paths.override_file(active_id)).unwrap_or_default();
+        let script = fs::read_to_string(self.paths.script_file(active_id)).unwrap_or_default();
+        let config_text =
+            match profiles::build_core_config_with(&profile_yaml, &override_yaml, &script, &runtime)
+            {
+                Ok(text) => text,
+                Err(e) => {
+                    let _ = tx.send(Event::Toast {
+                        message: format!("应用覆写配置失败，已回退为订阅原始配置：{e}"),
+                        kind: NoticeKind::Warning,
+                    });
+                    profiles::build_core_config(&profile_yaml, &runtime)
+                }
+            };
         let _ = fs::create_dir_all(&self.paths.core_home);
         if let Err(e) = fs::write(self.paths.core_config(), &config_text) {
             let _ = tx.send(Event::Toast {
@@ -906,6 +920,8 @@ impl Core {
             interval_hours: 24,
             active: false,
             updating: true,
+            has_override: false,
+            has_script: false,
         });
         spawn_worker(move || {
             let result = download_into_profile(&shared, id, &url, false).map(|d| {
@@ -1009,6 +1025,125 @@ impl Core {
         });
     }
 
+    pub fn edit_profile_info(
+        &mut self,
+        id: u64,
+        name: &str,
+        url: &str,
+        interval_hours: u32,
+    ) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("订阅名称不能为空".into());
+        }
+        let url = url.trim();
+        if !url.is_empty() && !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err("订阅链接需以 http:// 或 https:// 开头".into());
+        }
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else {
+            return Err("订阅不存在".into());
+        };
+        profile.name = name.to_string();
+        profile.url = url.to_string();
+        profile.interval_hours = interval_hours;
+        profiles::save(&self.paths, &self.profiles);
+        Ok(())
+    }
+
+    pub fn override_text(&self, id: u64) -> String {
+        fs::read_to_string(self.paths.override_file(id)).unwrap_or_default()
+    }
+
+    pub fn script_text(&self, id: u64) -> String {
+        fs::read_to_string(self.paths.script_file(id)).unwrap_or_default()
+    }
+
+    pub fn save_profile_override(&mut self, id: u64, content: String) -> Result<bool, String> {
+        if !self.profiles.iter().any(|p| p.id == id) {
+            return Err("订阅不存在".into());
+        }
+        profiles::validate_override_yaml(&content)?;
+        let empty = content.trim().is_empty();
+        self.write_profile_extension(self.paths.override_file(id), &content, empty)?;
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else {
+            return Err("订阅不存在".into());
+        };
+        profile.has_override = !empty;
+        let active = profile.active;
+        profiles::save(&self.paths, &self.profiles);
+        let saved = if empty {
+            "覆写配置已清除"
+        } else {
+            "覆写配置已保存"
+        };
+        Ok(self.notify_extension_saved(active, saved))
+    }
+
+    pub fn save_profile_script(&mut self, id: u64, content: String) -> Result<bool, String> {
+        if !self.profiles.iter().any(|p| p.id == id) {
+            return Err("订阅不存在".into());
+        }
+        profiles::validate_script_syntax(&content)?;
+        let empty = content.trim().is_empty();
+        self.write_profile_extension(self.paths.script_file(id), &content, empty)?;
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else {
+            return Err("订阅不存在".into());
+        };
+        profile.has_script = !empty;
+        let active = profile.active;
+        profiles::save(&self.paths, &self.profiles);
+        let saved = if empty {
+            "扩展脚本已清除"
+        } else {
+            "扩展脚本已保存"
+        };
+        Ok(self.notify_extension_saved(active, saved))
+    }
+
+    fn write_profile_extension(
+        &self,
+        file: PathBuf,
+        content: &str,
+        empty: bool,
+    ) -> Result<(), String> {
+        if empty {
+            let _ = fs::remove_file(&file);
+            return Ok(());
+        }
+        if let Some(dir) = file.parent() {
+            fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
+        }
+        profiles::write_atomic(&file, content)
+    }
+
+    fn notify_extension_saved(&mut self, active: bool, saved: &'static str) -> bool {
+        if active && self.status.running && self.shared.is_some() {
+            self.enqueue_config(move |shared| match reload_active(&shared) {
+                Ok(()) => {
+                    shared.emit(Event::Toast {
+                        message: format!("{saved}并应用"),
+                        kind: NoticeKind::Success,
+                    });
+                    refresh_now(&shared);
+                }
+                Err(e) => shared.emit(Event::Toast {
+                    message: format!("{saved}，但应用失败：{e}"),
+                    kind: NoticeKind::Warning,
+                }),
+            });
+            return true;
+        }
+        if let Some(shared) = &self.shared {
+            shared.emit(Event::Toast {
+                message: saved.to_string(),
+                kind: NoticeKind::Success,
+            });
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn delete_profile(&mut self, id: u64) {
         let Some(pos) = self.profiles.iter().position(|p| p.id == id) else {
             return;
@@ -1016,6 +1151,8 @@ impl Core {
         let was_active = self.profiles[pos].active;
         self.profiles.remove(pos);
         let _ = fs::remove_file(self.paths.profile_file(id));
+        let _ = fs::remove_file(self.paths.override_file(id));
+        let _ = fs::remove_file(self.paths.script_file(id));
         if let Some(shared) = &self.shared {
             shared.mark_removed(id);
         }
@@ -1756,7 +1893,7 @@ fn activate_profile_now(shared: &Shared, id: u64) -> Result<(), String> {
     let yaml = fs::read_to_string(&file).map_err(|_| "订阅配置文件不存在".to_string())?;
     let previous = shared.runtime().active_id;
     shared.update_runtime(|rt| rt.active_id = id);
-    if let Err(e) = apply_profile_yaml_locked(shared, &yaml) {
+    if let Err(e) = apply_profile_yaml_locked(shared, Some(id), &yaml) {
         shared.update_runtime(|rt| rt.active_id = previous);
         return Err(e);
     }
@@ -1766,14 +1903,21 @@ fn activate_profile_now(shared: &Shared, id: u64) -> Result<(), String> {
 fn reload_active(shared: &Shared) -> Result<(), String> {
     let _guard = lock_config(shared);
     let rt = shared.runtime();
-    let yaml = fs::read_to_string(shared.paths.profile_file(rt.active_id))
-        .unwrap_or_else(|_| profiles::DEFAULT_PROFILE_YAML.to_string());
-    apply_profile_yaml_locked(shared, &yaml)
+    let id = rt.active_id;
+    let yaml = fs::read_to_string(shared.paths.profile_file(id));
+    match yaml {
+        Ok(yaml) => apply_profile_yaml_locked(shared, Some(id), &yaml),
+        Err(_) => apply_profile_yaml_locked(
+            shared,
+            None,
+            profiles::DEFAULT_PROFILE_YAML,
+        ),
+    }
 }
 
 fn apply_profile_yaml(shared: &Shared, yaml: &str) -> Result<(), String> {
     let _guard = lock_config(shared);
-    apply_profile_yaml_locked(shared, yaml)
+    apply_profile_yaml_locked(shared, None, yaml)
 }
 
 fn apply_profile_if_active(shared: &Shared, id: u64, yaml: &str) -> Option<Result<(), String>> {
@@ -1781,12 +1925,30 @@ fn apply_profile_if_active(shared: &Shared, id: u64, yaml: &str) -> Option<Resul
     if shared.is_removed(id) || shared.runtime().active_id != id {
         return None;
     }
-    Some(apply_profile_yaml_locked(shared, yaml))
+    Some(apply_profile_yaml_locked(shared, Some(id), yaml))
 }
 
-fn apply_profile_yaml_locked(shared: &Shared, yaml: &str) -> Result<(), String> {
+fn build_profile_config(
+    shared: &Shared,
+    id: Option<u64>,
+    yaml: &str,
+    rt: &profiles::RuntimeConfig,
+) -> Result<String, String> {
+    let Some(id) = id else {
+        return Ok(profiles::build_core_config(yaml, rt));
+    };
+    let override_yaml = fs::read_to_string(shared.paths.override_file(id)).unwrap_or_default();
+    let script = fs::read_to_string(shared.paths.script_file(id)).unwrap_or_default();
+    profiles::build_core_config_with(yaml, &override_yaml, &script, rt)
+}
+
+fn apply_profile_yaml_locked(
+    shared: &Shared,
+    id: Option<u64>,
+    yaml: &str,
+) -> Result<(), String> {
     let rt = shared.runtime();
-    let config = profiles::build_core_config(yaml, &rt);
+    let config = build_profile_config(shared, id, yaml, &rt)?;
     let _ = fs::create_dir_all(&shared.paths.core_home);
     let pending = temp_config_path(shared, "pending");
     if let Err(e) = fs::write(&pending, &config) {
