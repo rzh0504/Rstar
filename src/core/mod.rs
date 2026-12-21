@@ -4,14 +4,14 @@ pub mod http;
 pub mod profiles;
 mod ws;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -177,6 +177,7 @@ enum Event {
         id: u64,
         result: Result<(), String>,
     },
+    AutoUpdateTick,
 }
 
 type ConfigTask = Box<dyn FnOnce(Arc<Shared>) + Send>;
@@ -198,6 +199,8 @@ pub struct Core {
     pub testing: HashSet<String>,
     shared: Option<Arc<Shared>>,
     config_tx: Option<Sender<ConfigTask>>,
+    schedule_tx: Option<Sender<u64>>,
+    auto_retry: HashMap<u64, (u32, u64)>,
     rx: Option<Receiver<Event>>,
     paths: profiles::Paths,
     next_id: u64,
@@ -232,6 +235,8 @@ impl Core {
             testing: HashSet::new(),
             shared: None,
             config_tx: None,
+            schedule_tx: None,
+            auto_retry: HashMap::new(),
             rx: None,
             paths: profiles::Paths::new(),
             next_id: 1,
@@ -356,8 +361,12 @@ impl Core {
                 spawn_poller(shared.clone());
                 spawn_monitor(shared.clone());
                 self.config_tx = Some(spawn_config_worker(shared.clone()));
+                let (schedule_tx, schedule_rx) = channel::<u64>();
+                spawn_scheduler(shared.clone(), schedule_rx);
+                self.schedule_tx = Some(schedule_tx);
                 self.shared = Some(shared);
                 self.rx = Some(rx);
+                self.reschedule();
             }
             Err(e) => {
                 let _ = tx.send(Event::Toast {
@@ -493,6 +502,23 @@ impl Core {
                     }
                 }
                 Event::Toast { message, kind } => notices.push(Notice { message, kind }),
+                Event::AutoUpdateTick => {
+                    let now = now_unix();
+                    let due: Vec<u64> = self
+                        .profiles
+                        .iter()
+                        .filter(|profile| {
+                            Self::due_for(profile, self.auto_retry.get(&profile.id))
+                                .is_some_and(|at| now >= at)
+                        })
+                        .map(|profile| profile.id)
+                        .collect();
+                    for id in due {
+                        let attempts = self.auto_retry.get(&id).map_or(0, |&(n, _)| n);
+                        self.auto_retry.insert(id, (attempts, now + 300));
+                        self.update_profile(id);
+                    }
+                }
                 Event::TestDone { group, result } => {
                     self.testing.remove(&group);
                     match result {
@@ -576,23 +602,43 @@ impl Core {
                                     }),
                                 }
                             }
+                            self.auto_retry.remove(&id);
                         }
                         Err(message) => {
                             let mut removed_name = None;
+                            let mut retry_delay = None;
                             if remove_on_fail {
                                 if let Some(pos) = self.profiles.iter().position(|p| p.id == id) {
                                     removed_name = Some(self.profiles.remove(pos).name);
                                     profiles_dirty = true;
                                 }
+                                self.auto_retry.remove(&id);
                             } else if let Some(profile) =
                                 self.profiles.iter_mut().find(|p| p.id == id)
                             {
                                 profile.updating = false;
                                 profiles_dirty = true;
+                                if profile.interval_hours > 0 && !profile.url.trim().is_empty() {
+                                    let (failures, _) =
+                                        self.auto_retry.get(&id).copied().unwrap_or((0, 0));
+                                    let next = failures + 1;
+                                    let delay = 300u64
+                                        .saturating_mul(1u64 << (next - 1).min(6))
+                                        .min(6 * 3600);
+                                    self.auto_retry
+                                        .insert(id, (next, now_unix() + delay));
+                                    retry_delay = Some(delay);
+                                }
                             }
                             let text = match removed_name {
                                 Some(name) => format!("导入订阅「{name}」失败：{message}"),
-                                None => format!("更新订阅失败：{message}"),
+                                None => match retry_delay {
+                                    Some(delay) => format!(
+                                        "更新订阅失败：{message}（{} 分钟后自动重试）",
+                                        delay.div_ceil(60).max(1)
+                                    ),
+                                    None => format!("更新订阅失败：{message}"),
+                                },
                             };
                             notices.push(Notice {
                                 message: text,
@@ -629,6 +675,7 @@ impl Core {
         if profiles_dirty {
             profiles::save(&self.paths, &self.profiles);
         }
+        self.reschedule();
         if self.traffic_dirty
             && self
                 .traffic_saved_at
@@ -637,6 +684,31 @@ impl Core {
             self.save_traffic();
         }
         notices
+    }
+
+    fn due_for(profile: &Profile, retry: Option<&(u32, u64)>) -> Option<u64> {
+        if profile.url.trim().is_empty() || profile.interval_hours == 0 || profile.updating {
+            return None;
+        }
+        let interval = u64::from(profile.interval_hours).saturating_mul(3600);
+        let mut due = profile.updated_secs.saturating_add(interval);
+        if let Some(&(_, retry_at)) = retry {
+            due = due.max(retry_at);
+        }
+        Some(due)
+    }
+
+    fn next_auto_update(&self) -> Option<u64> {
+        self.profiles
+            .iter()
+            .filter_map(|profile| Self::due_for(profile, self.auto_retry.get(&profile.id)))
+            .min()
+    }
+
+    fn reschedule(&self) {
+        if let Some(tx) = &self.schedule_tx {
+            let _ = tx.send(self.next_auto_update().unwrap_or(0));
+        }
     }
 
     fn save_traffic(&mut self) {
@@ -963,6 +1035,7 @@ impl Core {
         }
         profile.updating = true;
         let url = profile.url.clone();
+        self.reschedule();
         spawn_worker(move || {
             let result = download_into_profile(&shared, id, &url, true).map(|d| ProfileUpdate {
                 updated_secs: d.updated_secs,
@@ -992,6 +1065,7 @@ impl Core {
                 tasks.push((profile.id, profile.url.clone()));
             }
         }
+        self.reschedule();
         for (id, url) in tasks {
             let shared = shared.clone();
             spawn_worker(move || {
@@ -1046,7 +1120,9 @@ impl Core {
         profile.name = name.to_string();
         profile.url = url.to_string();
         profile.interval_hours = interval_hours;
+        self.auto_retry.remove(&id);
         profiles::save(&self.paths, &self.profiles);
+        self.reschedule();
         Ok(())
     }
 
@@ -1161,7 +1237,9 @@ impl Core {
         } else {
             None
         };
+        self.auto_retry.remove(&id);
         profiles::save(&self.paths, &self.profiles);
+        self.reschedule();
         if was_active {
             match next_active {
                 Some(next_id) => {
@@ -1204,6 +1282,8 @@ impl Core {
 
     fn stop_runtime(&mut self) {
         self.config_tx = None;
+        self.schedule_tx = None;
+        self.auto_retry.clear();
         if let Some(shared) = self.shared.take() {
             shared.stop.store(true, Ordering::Relaxed);
             if let Ok(mut guard) = shared.child.lock()
@@ -1231,6 +1311,51 @@ impl Drop for Core {
 /// Spawns a bridge/worker thread with a smaller stack to keep the shell's footprint low.
 fn spawn_worker(f: impl FnOnce() + Send + 'static) {
     let _ = thread::Builder::new().stack_size(256 * 1024).spawn(f);
+}
+
+/// Waits for the next scheduled subscription update and wakes the core when it is due.
+fn spawn_scheduler(shared: Arc<Shared>, rx: Receiver<u64>) {
+    spawn_worker(move || {
+        let mut due: Option<u64> = None;
+        loop {
+            loop {
+                match rx.try_recv() {
+                    Ok(0) => due = None,
+                    Ok(at) => due = Some(at),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return,
+                }
+            }
+            if shared.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let now = now_unix();
+            match due {
+                Some(at) if now >= at => {
+                    shared.emit(Event::AutoUpdateTick);
+                    match rx.recv() {
+                        Ok(0) => due = None,
+                        Ok(next) => due = Some(next),
+                        Err(_) => return,
+                    }
+                }
+                Some(at) => {
+                    let wait = (at - now).clamp(1, 60);
+                    match rx.recv_timeout(Duration::from_secs(wait)) {
+                        Ok(0) => due = None,
+                        Ok(next) => due = Some(next),
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                None => match rx.recv() {
+                    Ok(0) => due = None,
+                    Ok(next) => due = Some(next),
+                    Err(_) => return,
+                },
+            }
+        }
+    });
 }
 
 /// Runs config mutations sequentially so overlapping UI actions cannot reorder API calls.
