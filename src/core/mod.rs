@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cpui::Waker;
 use serde_json::Value;
@@ -193,8 +193,11 @@ pub struct Core {
     pub up_hist: Vec<f32>,
     pub down_speed: f32,
     pub up_speed: f32,
+    today_day: u32,
     pub today_down_mb: f64,
     pub today_up_mb: f64,
+    traffic_dirty: bool,
+    traffic_saved_at: Option<Instant>,
     pub memory_mb: f32,
     pub testing: HashSet<String>,
     shared: Option<Arc<Shared>>,
@@ -214,6 +217,8 @@ impl Default for Core {
 
 impl Core {
     pub fn new() -> Core {
+        let today_day = local_day_key();
+        let (today_up_mb, today_down_mb) = load_traffic(today_day);
         Core {
             status: CoreStatus::default(),
             groups: Vec::new(),
@@ -226,8 +231,11 @@ impl Core {
             up_hist: vec![0.0; HISTORY],
             down_speed: 0.0,
             up_speed: 0.0,
-            today_down_mb: 0.0,
-            today_up_mb: 0.0,
+            today_day,
+            today_down_mb,
+            today_up_mb,
+            traffic_dirty: false,
+            traffic_saved_at: None,
             memory_mb: 0.0,
             testing: HashSet::new(),
             shared: None,
@@ -441,8 +449,16 @@ impl Core {
                 Event::Traffic { up_kb, down_kb } => {
                     self.up_speed = up_kb;
                     self.down_speed = down_kb;
+                    let day = local_day_key();
+                    if day != self.today_day {
+                        self.today_day = day;
+                        self.today_up_mb = 0.0;
+                        self.today_down_mb = 0.0;
+                        self.save_traffic();
+                    }
                     self.today_up_mb += f64::from(up_kb) / 1024.0;
                     self.today_down_mb += f64::from(down_kb) / 1024.0;
+                    self.traffic_dirty = true;
                     self.down_hist.push(down_kb);
                     self.up_hist.push(up_kb);
                     if self.down_hist.len() > HISTORY {
@@ -593,7 +609,20 @@ impl Core {
         if profiles_dirty {
             profiles::save(&self.paths, &self.profiles);
         }
+        if self.traffic_dirty
+            && self
+                .traffic_saved_at
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
+        {
+            self.save_traffic();
+        }
         notices
+    }
+
+    fn save_traffic(&mut self) {
+        save_traffic_file(self.today_day, self.today_up_mb, self.today_down_mb);
+        self.traffic_dirty = false;
+        self.traffic_saved_at = Some(Instant::now());
     }
 
     fn spawn(&self, f: impl FnOnce(Arc<Shared>) + Send + 'static) {
@@ -1021,6 +1050,9 @@ impl Core {
 impl Drop for Core {
     fn drop(&mut self) {
         self.stop_runtime();
+        if self.traffic_dirty {
+            self.save_traffic();
+        }
     }
 }
 
@@ -1043,8 +1075,42 @@ fn spawn_config_worker(shared: Arc<Shared>) -> Sender<ConfigTask> {
     tx
 }
 
-fn find_concord() -> Option<PathBuf> {
-    let exe_name = if cfg!(windows) { "concord.exe" } else { "concord" };
+fn traffic_path() -> PathBuf {
+    crate::store::config_dir().join("traffic.json")
+}
+
+fn load_traffic(day: u32) -> (f64, f64) {
+    let Ok(text) = fs::read_to_string(traffic_path()) else {
+        return (0.0, 0.0);
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return (0.0, 0.0);
+    };
+    if value.get("day").and_then(Value::as_u64) != Some(u64::from(day)) {
+        return (0.0, 0.0);
+    }
+    (
+        value.get("up_mb").and_then(Value::as_f64).unwrap_or(0.0),
+        value.get("down_mb").and_then(Value::as_f64).unwrap_or(0.0),
+    )
+}
+
+fn save_traffic_file(day: u32, up_mb: f64, down_mb: f64) {
+    let path = traffic_path();
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let value = serde_json::json!({
+        "day": day,
+        "up_mb": up_mb,
+        "down_mb": down_mb,
+    });
+    if let Ok(text) = serde_json::to_string(&value) {
+        let _ = fs::write(path, text);
+    }
+}
+
+fn find_concord() -> Option<PathBuf> {    let exe_name = if cfg!(windows) { "concord.exe" } else { "concord" };
     if let Ok(path) = std::env::var("RSTAR_CONCORD") {
         let path = PathBuf::from(path);
         if path.is_file() {

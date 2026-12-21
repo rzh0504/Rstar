@@ -331,7 +331,7 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 
 /// Local wall-clock time as HH:MM:SS (UTC on platforms without a local-time binding).
 #[cfg(windows)]
-pub fn local_hms() -> String {
+fn local_parts() -> (u16, u16, u16, u16, u16, u16) {
     #[repr(C)]
     struct SystemTime {
         year: u16,
@@ -358,13 +358,32 @@ pub fn local_hms() -> String {
         milliseconds: 0,
     };
     unsafe { GetLocalTime(&mut st) };
-    format!("{:02}:{:02}:{:02}", st.hour, st.minute, st.second)
+    (st.year, st.month, st.day, st.hour, st.minute, st.second)
+}
+
+#[cfg(windows)]
+pub fn local_hms() -> String {
+    let (_, _, _, hour, minute, second) = local_parts();
+    format!("{hour:02}:{minute:02}:{second:02}")
 }
 
 #[cfg(not(windows))]
 pub fn local_hms() -> String {
     let secs = now_unix() % 86_400;
     format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
+}
+
+/// Local calendar day key, used to reset and persist daily traffic totals.
+pub fn local_day_key() -> u32 {
+    #[cfg(windows)]
+    {
+        let (year, month, day, _, _, _) = local_parts();
+        u32::from(year) * 10_000 + u32::from(month) * 100 + u32::from(day)
+    }
+    #[cfg(not(windows))]
+    {
+        (now_unix() / 86_400) as u32
+    }
 }
 
 pub fn fmt_ago(secs: u64) -> String {
