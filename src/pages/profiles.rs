@@ -66,7 +66,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 let updating = profile.updating(now);
                 widgets::card_flat(
                     ui,
-                    Some(if active { t.accent.alpha(0.55) } else { t.border }),
+                    active.then_some(t.accent.alpha(0.5)),
                     |ui| {
                         ui.row()
                             .w_fill()

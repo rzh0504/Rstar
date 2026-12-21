@@ -62,9 +62,8 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         let follow = app.log_ui.follow;
         let card = Style::column()
             .fill()
-            .rounded(t.radius_lg)
-            .bg(t.surface)
-            .border(1.0, t.border)
+            .rounded(t.radius_lg + 2.0)
+            .bg(widgets::soft_bg(&t))
             .overflow_hidden();
         ui.container(card).children(|ui| {
             let list = ui.list(shown.len()).row_height(26.0).fill();

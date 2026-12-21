@@ -62,9 +62,8 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 .justify_center()
                 .items_center()
                 .gap(10.0)
-                .rounded(t.radius_lg)
-                .bg(t.surface)
-                .border(1.0, t.border);
+                .rounded(t.radius_lg + 2.0)
+                .bg(widgets::soft_bg(&t));
             ui.container(empty).children(|ui| {
                 ui.empty("暂无活动连接")
                     .icon(IconName::ArrowLeftRight)

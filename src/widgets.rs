@@ -7,16 +7,23 @@ use cpui::{
 
 use crate::mock::fmt_speed;
 
-/// A flat card: surface, hairline border (or `border` if given), no drop shadow.
+/// Tinted, borderless block fill used for cards and groups.
+pub fn soft_bg(t: &Theme) -> Color {
+    group_colors(t).0
+}
+
+/// A flat card: borderless tinted block (an optional 1px `border` for highlighted cards).
 pub fn card_flat(ui: &mut Ui<'_>, border: Option<Color>, content: impl FnOnce(&mut Ui<'_>)) {
     let t = ui.theme();
-    let style = Style::column()
+    let mut style = Style::column()
         .w_fill()
         .p(t.spacing * 2.0)
         .gap(t.spacing * 1.5)
-        .bg(t.surface)
-        .border(1.0, border.unwrap_or(t.border))
-        .rounded(t.radius_lg);
+        .bg(soft_bg(&t))
+        .rounded(t.radius_lg + 2.0);
+    if let Some(color) = border {
+        style = style.border(1.0, color);
+    }
     ui.container(style).children(content);
 }
 
@@ -275,37 +282,33 @@ pub struct NodeTile<'a> {
 
 impl Widget for NodeTile<'_> {
     fn show(self, ui: &mut Ui<'_>) -> Response {
-        let r = ui.canvas(Sizing::FILL, 48.0).paint(|p| {
+        let r = ui.canvas(Sizing::FILL, 44.0).paint(|p| {
             let resp = p.response();
             let t = *p.theme();
             let (w, h) = p.size();
-            if w <= 1.0 {
+            if w <= 1.0 || h <= 1.0 {
                 return;
             }
             let hovered = resp.hovered();
             let radius = t.radius + 2.0;
-            let border = if self.selected {
-                t.accent.alpha(0.62)
+            // Borderless tile: only the hovered or selected tile gets a rounded fill.
+            if self.selected {
+                let fill = soft_bg(&t).mix(t.accent, if t.is_dark() { 0.30 } else { 0.14 });
+                p.rounded(Rect::new(0.0, 0.0, w, h), radius, fill);
             } else if hovered {
-                t.border_strong
-            } else {
-                t.border
-            };
-            let fill = if self.selected {
-                t.accent.mix(t.surface, if t.is_dark() { 0.80 } else { 0.90 })
-            } else if hovered {
-                t.muted
-            } else {
-                t.surface
-            };
-            p.rounded(Rect::new(0.0, 0.0, w, h), radius, border);
-            p.rounded(
-                Rect::new(1.0, 1.0, (w - 2.0).max(0.0), (h - 2.0).max(0.0)),
-                radius - 1.0,
-                fill,
-            );
+                let ink = if t.is_dark() {
+                    Color::hex(0xffffff)
+                } else {
+                    Color::hex(0x000000)
+                };
+                p.rounded(
+                    Rect::new(0.0, 0.0, w, h),
+                    radius,
+                    ink.alpha(if t.is_dark() { 0.055 } else { 0.05 }),
+                );
+            }
 
-            let c = (22.0, h / 2.0);
+            let c = (21.0, h / 2.0);
             if self.selected {
                 p.rounded(Rect::new(c.0 - 8.0, c.1 - 8.0, 16.0, 16.0), 8.0, t.accent);
                 p.icon(
@@ -324,11 +327,6 @@ impl Widget for NodeTile<'_> {
                 .weight(FontWeight(560))
                 .tabular_nums();
 
-            let room = (w - 42.0 - 12.0 - 72.0).max(40.0);
-            let name = truncate(p, name_font, self.name, room);
-            p.text(name_font, (42.0, h / 2.0 - 8.0 * scale - 1.0), name, t.foreground);
-            p.text(proto_font, (42.0, h / 2.0 + 5.0 * scale), self.proto, t.muted_foreground);
-
             let (label, color) = if self.testing {
                 ("测速中…".to_string(), t.muted_foreground)
             } else {
@@ -338,12 +336,33 @@ impl Widget for NodeTile<'_> {
                 }
             };
             let tw = p.measure(delay_font, &label);
-            p.text(
-                delay_font,
-                (w - 12.0 - tw, h / 2.0 - 8.5 * scale),
-                label,
-                color,
-            );
+            let delay_x = w - 12.0 - tw;
+            p.text(delay_font, (delay_x, h / 2.0 - 8.0 * scale), label, color);
+
+            // One line: [radio] name protocol ........... delay. The protocol drops out when the
+            // tile is too narrow to show it beside the name.
+            let name_x = 41.0;
+            let right = delay_x - 10.0 * scale;
+            let proto_w = p.measure(proto_font, self.proto);
+            let gap = 7.0 * scale;
+            let show_proto = right - name_x - gap - proto_w >= 64.0 * scale;
+            let name_room = if show_proto {
+                right - name_x - gap - proto_w
+            } else {
+                right - name_x
+            }
+            .max(24.0);
+            let name = truncate(p, name_font, self.name, name_room);
+            let name_w = p.measure(name_font, &name);
+            p.text(name_font, (name_x, h / 2.0 - 8.5 * scale), name, t.foreground);
+            if show_proto {
+                p.text(
+                    proto_font,
+                    (name_x + name_w + gap, h / 2.0 - 7.0 * scale),
+                    self.proto,
+                    t.muted_foreground,
+                );
+            }
         });
         if r.hovered() {
             ui.set_cursor(CursorIcon::Pointer);

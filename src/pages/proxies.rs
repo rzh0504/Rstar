@@ -35,7 +35,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     if ui
                         .button("测速全部")
                         .icon(IconName::Refresh)
-                        .outline()
+                        .ghost()
                         .loading(any_testing)
                         .clicked()
                     {
@@ -106,7 +106,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                     .button("测速")
                                     .icon(IconName::Refresh)
                                     .small()
-                                    .outline()
+                                    .ghost()
                                     .loading(testing)
                                     .clicked()
                                 {
