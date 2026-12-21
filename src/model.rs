@@ -241,6 +241,19 @@ pub struct LogLine {
     pub time: String,
     pub level: LogLevel,
     pub message: String,
+    pub lower: String,
+}
+
+impl LogLine {
+    pub fn new(time: String, level: LogLevel, message: String) -> LogLine {
+        let lower = message.to_lowercase();
+        LogLine {
+            time,
+            level,
+            message,
+            lower,
+        }
+    }
 }
 
 pub struct CoreStatus {

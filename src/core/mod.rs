@@ -4,7 +4,7 @@ pub mod http;
 pub mod profiles;
 mod ws;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
@@ -187,7 +187,7 @@ pub struct Core {
     pub connections: Vec<Connection>,
     pub rules: Vec<RuleEntry>,
     pub rules_version: u64,
-    pub logs: Vec<LogLine>,
+    pub logs: VecDeque<LogLine>,
     pub down_hist: Vec<f32>,
     pub up_hist: Vec<f32>,
     pub down_speed: f32,
@@ -219,7 +219,7 @@ impl Core {
             connections: Vec::new(),
             rules: Vec::new(),
             rules_version: 0,
-            logs: Vec::new(),
+            logs: VecDeque::new(),
             down_hist: vec![0.0; HISTORY],
             up_hist: vec![0.0; HISTORY],
             down_speed: 0.0,
@@ -439,9 +439,9 @@ impl Core {
                     }
                 }
                 Event::Log(line) => {
-                    self.logs.push(line);
+                    self.logs.push_back(line);
                     if self.logs.len() > 2000 {
-                        self.logs.remove(0);
+                        self.logs.pop_front();
                     }
                 }
                 Event::Toast { message, kind } => notices.push(Notice { message, kind }),
@@ -1134,11 +1134,7 @@ fn spawn_stderr_thread(stderr: ChildStderr, shared: Arc<Shared>) {
                 continue;
             }
             let (level, message) = parse_log_line(&line);
-            shared.emit(Event::Log(LogLine {
-                time: local_hms(),
-                level,
-                message,
-            }));
+            shared.emit(Event::Log(LogLine::new(local_hms(), level, message)));
         }
     });
 }

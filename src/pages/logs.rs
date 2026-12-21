@@ -48,7 +48,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             .iter()
             .filter(|line| {
                 level.accepts(line.level)
-                    && (query.is_empty() || line.message.to_lowercase().contains(&query))
+                    && (query.is_empty() || line.lower.contains(&query))
             })
             .collect();
 
