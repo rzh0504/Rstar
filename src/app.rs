@@ -3,8 +3,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
 use cpui::{
-    App, AppControl, Appearance, Color, Edges, FontSpec, IconName, Sort, Style, Theme, Ui, Waker,
-    Window,
+    App, AppControl, Appearance, Color, Edges, FontSpec, IconName, Motion, Sort, Style, Theme,
+    Ui, Waker, Window,
 };
 
 use crate::core::{Core, CoreOptions, Notice, NoticeKind};
@@ -234,6 +234,9 @@ pub struct SettingsUi {
 pub struct Rstar {
     pub page: Page,
     last_page: Page,
+    anim_page: Page,
+    page_anim_epoch: u64,
+    page_anim_seed: bool,
     pub core: Core,
     pub settings: Settings,
     pub settings_ui: SettingsUi,
@@ -267,6 +270,9 @@ impl Rstar {
         let mut app = Rstar {
             page: Page::Dashboard,
             last_page: Page::Dashboard,
+            anim_page: Page::Dashboard,
+            page_anim_epoch: 0,
+            page_anim_seed: false,
             core: Core::new(),
             settings: Settings::default(),
             settings_ui: SettingsUi::default(),
@@ -791,6 +797,22 @@ impl App for Rstar {
                     .gap(ISLAND_GAP)
                     .children(|ui| {
                         self.sidebar(ui, sidebar_radii);
+                        if self.anim_page != self.page {
+                            self.anim_page = self.page;
+                            self.page_anim_epoch = self.page_anim_epoch.wrapping_add(1);
+                            self.page_anim_seed = true;
+                        }
+                        let page_motion =
+                            Motion::new(0.18).cubic_bezier(0.2, 0.0, 0.0, 1.0);
+                        let page_t = if self.page_anim_seed {
+                            self.page_anim_seed = false;
+                            ui.request_repaint();
+                            let _ =
+                                ui.animate_with(("page-enter", self.page_anim_epoch), 0.0, page_motion);
+                            0.0
+                        } else {
+                            ui.animate_with(("page-enter", self.page_anim_epoch), 1.0, page_motion)
+                        };
                         let content = Style::column()
                             .fill()
                             .bg(t.background)
@@ -799,14 +821,20 @@ impl App for Rstar {
                             .rounded_tr(content_radii[1])
                             .rounded_br(content_radii[2])
                             .rounded_bl(content_radii[3]);
-                        ui.container(content).children(|ui| match self.page {
-                            Page::Dashboard => pages::dashboard::show(self, ui),
-                            Page::Proxies => pages::proxies::show(self, ui),
-                            Page::Profiles => pages::profiles::show(self, ui),
-                            Page::Connections => pages::connections::show(self, ui),
-                            Page::Rules => pages::rules::show(self, ui),
-                            Page::Logs => pages::logs::show(self, ui),
-                            Page::Settings => pages::settings::show(self, ui),
+                        ui.container(content).children(|ui| {
+                            let inner = Style::column()
+                                .fill()
+                                .opacity(page_t)
+                                .offset(0.0, (1.0 - page_t) * 8.0);
+                            ui.container(inner).children(|ui| match self.page {
+                                Page::Dashboard => pages::dashboard::show(self, ui),
+                                Page::Proxies => pages::proxies::show(self, ui),
+                                Page::Profiles => pages::profiles::show(self, ui),
+                                Page::Connections => pages::connections::show(self, ui),
+                                Page::Rules => pages::rules::show(self, ui),
+                                Page::Logs => pages::logs::show(self, ui),
+                                Page::Settings => pages::settings::show(self, ui),
+                            });
                         });
                     });
             });

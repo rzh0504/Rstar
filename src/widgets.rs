@@ -1,8 +1,8 @@
 //! Reusable custom widgets and small drawing helpers built on `ui.canvas`.
 
 use cpui::{
-    Color, ColorStop, CursorIcon, FillRule, Font, FontWeight, GradientShape, IconName, Painter,
-    Path, Rect, Response, Sizing, Style, Theme, Ui, Widget,
+    Color, ColorStop, CursorIcon, FillRule, Font, FontWeight, GradientShape, IconName, Motion,
+    Painter, Path, Rect, Response, Sizing, Style, Theme, Ui, Widget,
 };
 
 use crate::model::Delay;
@@ -304,42 +304,66 @@ pub struct NodeTile<'a> {
 
 impl Widget for NodeTile<'_> {
     fn show(self, ui: &mut Ui<'_>) -> Response {
-        let r = ui.canvas(Sizing::FILL, 44.0).paint(|p| {
-            let resp = p.response();
+        let motion = Motion::new(0.16).cubic_bezier(0.2, 0.0, 0.0, 1.0);
+        let selected_t = ui.animate_with(
+            ("node-selected", self.name),
+            if self.selected { 1.0 } else { 0.0 },
+            motion,
+        );
+        let hovered_last = ui.local(("node-hovered", self.name), || false);
+        let hover_t = ui.animate_with(
+            ("node-hover", self.name),
+            if hovered_last { 1.0 } else { 0.0 },
+            Motion::new(0.12),
+        );
+        let name = self.name;
+        let proto = self.proto;
+        let delay = self.delay;
+        let testing = self.testing;
+        let selectable = self.selectable;
+        let r = ui.canvas(Sizing::FILL, 44.0).paint(move |p| {
             let t = *p.theme();
             let (w, h) = p.size();
             if w <= 1.0 || h <= 1.0 {
                 return;
             }
-            let hovered = resp.hovered() && self.selectable;
             let radius = t.radius + 2.0;
             // Borderless tile: only the hovered or selected tile gets a rounded fill.
-            if self.selected {
-                let fill = soft_bg(&t).mix(t.accent, if t.is_dark() { 0.30 } else { 0.14 });
+            if selected_t > 0.001 {
+                let tint = if t.is_dark() { 0.30 } else { 0.14 };
+                let fill = soft_bg(&t).mix(t.accent, tint * selected_t);
                 p.rounded(Rect::new(0.0, 0.0, w, h), radius, fill);
-            } else if hovered {
+            }
+            if hover_t > 0.001 && selected_t < 0.999 {
                 let ink = if t.is_dark() {
                     Color::hex(0xffffff)
                 } else {
                     Color::hex(0x000000)
                 };
+                let alpha = if t.is_dark() { 0.055 } else { 0.05 };
                 p.rounded(
                     Rect::new(0.0, 0.0, w, h),
                     radius,
-                    ink.alpha(if t.is_dark() { 0.055 } else { 0.05 }),
+                    ink.alpha(alpha * hover_t * (1.0 - selected_t)),
                 );
             }
 
             let c = (21.0, h / 2.0);
-            if self.selected {
-                p.rounded(Rect::new(c.0 - 8.0, c.1 - 8.0, 16.0, 16.0), 8.0, t.accent);
+            if selected_t < 0.999 {
+                let outline = t.border.mix(t.border_strong, hover_t);
+                p.circle(c, 7.0, 1.5, outline.alpha(1.0 - selected_t));
+            }
+            if selected_t > 0.001 {
+                p.rounded(
+                    Rect::new(c.0 - 8.0, c.1 - 8.0, 16.0, 16.0),
+                    8.0,
+                    t.accent.alpha(selected_t),
+                );
                 p.icon(
                     IconName::Check,
                     Rect::new(c.0 - 5.0, c.1 - 5.0, 10.0, 10.0),
-                    t.accent_foreground,
+                    t.accent_foreground.alpha(selected_t),
                 );
-            } else {
-                p.circle(c, 7.0, 1.5, if hovered { t.border_strong } else { t.border });
             }
 
             let scale = p.theme().text_scale * (p.theme().font_size / 14.0);
@@ -349,10 +373,10 @@ impl Widget for NodeTile<'_> {
                 .weight(FontWeight(560))
                 .tabular_nums();
 
-            let (label, color) = if self.testing {
+            let (label, color) = if testing {
                 ("测速中…".to_string(), t.muted_foreground)
             } else {
-                (self.delay.label(), delay_color(&t, self.delay))
+                (delay.label(), delay_color(&t, delay))
             };
             let tw = p.measure(delay_font, &label);
             let delay_x = w - 12.0 - tw;
@@ -362,7 +386,7 @@ impl Widget for NodeTile<'_> {
             // tile is too narrow to show it beside the name.
             let name_x = 41.0;
             let right = delay_x - 10.0 * scale;
-            let proto_w = p.measure(proto_font, self.proto);
+            let proto_w = p.measure(proto_font, proto);
             let gap = 7.0 * scale;
             let show_proto = right - name_x - gap - proto_w >= 64.0 * scale;
             let name_room = if show_proto {
@@ -371,19 +395,26 @@ impl Widget for NodeTile<'_> {
                 right - name_x
             }
             .max(24.0);
-            let name = truncate(p, name_font, self.name, name_room);
+            let name = truncate(p, name_font, name, name_room);
             let name_w = p.measure(name_font, &name);
             p.text(name_font, (name_x, h / 2.0 - 8.5 * scale), name, t.foreground);
             if show_proto {
                 p.text(
                     proto_font,
                     (name_x + name_w + gap, h / 2.0 - 7.0 * scale),
-                    self.proto,
+                    proto,
                     t.muted_foreground,
                 );
             }
         });
-        if self.selectable && r.hovered() {
+        let hovered = r.hovered() && selectable;
+        if hovered != hovered_last {
+            ui.local_mut(("node-hovered", self.name), || false, |state| {
+                *state = hovered;
+            });
+            ui.request_repaint();
+        }
+        if selectable && hovered {
             ui.set_cursor(CursorIcon::Pointer);
         }
         r
@@ -404,21 +435,41 @@ pub struct SchemeTile {
 impl Widget for SchemeTile {
     fn show(self, ui: &mut Ui<'_>) -> Response {
         let s = self.scheme;
-        let r = ui.canvas(TILE_W, TILE_H).paint(|p| {
-            let resp = p.response();
+        let motion = Motion::new(0.16).cubic_bezier(0.2, 0.0, 0.0, 1.0);
+        let selected_t = ui.animate_with(
+            ("scheme-selected", s.id),
+            if self.selected { 1.0 } else { 0.0 },
+            motion,
+        );
+        let hovered_last = ui.local(("scheme-hovered", s.id), || false);
+        let hover_t = ui.animate_with(
+            ("scheme-hover", s.id),
+            if hovered_last { 1.0 } else { 0.0 },
+            Motion::new(0.12),
+        );
+        let accent = self.accent;
+        let r = ui.canvas(TILE_W, TILE_H).paint(move |p| {
             let t = *p.theme();
-            let hovered = resp.hovered();
             let thumb = Rect::new(4.0, 4.0, TILE_W - 8.0, 64.0);
             let radius = 7.0;
 
-            if self.selected || hovered {
-                let ring = if self.selected {
-                    self.accent
-                } else {
-                    t.foreground.alpha(0.28)
-                };
-                p.rounded(thumb.inset(-3.0, -3.0), radius + 3.0, ring);
-                p.rounded(thumb.inset(-1.0, -1.0), radius + 1.0, t.background);
+            if selected_t > 0.001 || hover_t > 0.001 {
+                let ring_t = (selected_t + (1.0 - selected_t) * hover_t).clamp(0.0, 1.0);
+                if selected_t > 0.001 {
+                    p.rounded(thumb.inset(-3.0, -3.0), radius + 3.0, accent.alpha(selected_t));
+                }
+                if selected_t < 0.999 && hover_t > 0.001 {
+                    p.rounded(
+                        thumb.inset(-3.0, -3.0),
+                        radius + 3.0,
+                        t.foreground.alpha(0.28 * hover_t * (1.0 - selected_t)),
+                    );
+                }
+                p.rounded(
+                    thumb.inset(-1.0, -1.0),
+                    radius + 1.0,
+                    t.background.alpha(ring_t),
+                );
             }
 
             let frame = Color::hex(s.frame);
@@ -498,20 +549,28 @@ impl Widget for SchemeTile {
             }
 
             let label_size = 12.0 * p.theme().font_size / 14.0;
-            let font = Font::ui(p.theme().text_size(label_size)).weight(if self.selected {
+            let label_selected = selected_t > 0.5;
+            let font = Font::ui(p.theme().text_size(label_size)).weight(if label_selected {
                 FontWeight(560)
             } else {
                 FontWeight(450)
             });
             let tw = p.measure(font, s.name);
-            let color = if self.selected {
+            let color = if label_selected {
                 t.foreground
             } else {
                 t.muted_foreground
             };
             p.text(font, ((TILE_W - tw) / 2.0, thumb.y + thumb.h + 6.0), s.name, color);
         });
-        if r.hovered() {
+        let hovered = r.hovered();
+        if hovered != hovered_last {
+            ui.local_mut(("scheme-hovered", s.id), || false, |state| {
+                *state = hovered;
+            });
+            ui.request_repaint();
+        }
+        if hovered {
             ui.set_cursor(CursorIcon::Pointer);
         }
         r

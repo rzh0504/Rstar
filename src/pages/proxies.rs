@@ -1,4 +1,4 @@
-use cpui::{IconName, Ui};
+use cpui::{IconName, Motion, Style, Ui};
 
 use crate::app::Rstar;
 use crate::model::GroupKind;
@@ -86,6 +86,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 };
 
                 let open = searching || app.proxy_ui.expanded.contains(group.name.as_str());
+                let reveal_motion = Motion::new(0.18).cubic_bezier(0.2, 0.0, 0.0, 1.0);
+                let reveal = ui.animate_with(
+                    ("group-reveal", group.name.as_str()),
+                    if open { 1.0 } else { 0.0 },
+                    reveal_motion,
+                );
 
                 ui.key(group.name.as_str(), |ui| {
                     widgets::card_flat(ui, None, |ui| {
@@ -136,26 +142,32 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 }
                             });
                         if open {
-                            ui.grid(228.0).w_fill().gap(8.0).children(|ui| {
-                                for &ni in &matches {
-                                    let node = &group.nodes[ni];
-                                    let tile = ui.add(widgets::NodeTile {
-                                        name: &node.name,
-                                        proto: &node.proto,
-                                        delay: node.delay,
-                                        selected: selectable && group.selected == ni,
-                                        testing: app.core.testing_nodes.contains(&node.name),
-                                        selectable,
-                                    });
-                                    let tile = if selectable {
-                                        tile
-                                    } else {
-                                        tile.tooltip("自动策略组由内核自动选择节点")
-                                    };
-                                    if tile.clicked() && selectable {
-                                        picked = Some((gi, ni));
+                            let grid = Style::column()
+                                .w_fill()
+                                .opacity(reveal)
+                                .offset(0.0, (1.0 - reveal) * 6.0);
+                            ui.container(grid).children(|ui| {
+                                ui.grid(228.0).w_fill().gap(8.0).children(|ui| {
+                                    for &ni in &matches {
+                                        let node = &group.nodes[ni];
+                                        let tile = ui.add(widgets::NodeTile {
+                                            name: &node.name,
+                                            proto: &node.proto,
+                                            delay: node.delay,
+                                            selected: selectable && group.selected == ni,
+                                            testing: app.core.testing_nodes.contains(&node.name),
+                                            selectable,
+                                        });
+                                        let tile = if selectable {
+                                            tile
+                                        } else {
+                                            tile.tooltip("自动策略组由内核自动选择节点")
+                                        };
+                                        if tile.clicked() && selectable {
+                                            picked = Some((gi, ni));
+                                        }
                                     }
-                                }
+                                });
                             });
                         }
                     });
