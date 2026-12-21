@@ -42,7 +42,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             });
             if update_all {
                 app.core.update_all_profiles();
-                ui.toast("开始更新全部订阅");
+                app.notify_info("开始更新全部订阅");
             }
             if open_import {
                 app.profile_ui.import_name.clear();
@@ -216,7 +216,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         }
         ProfileAction::Copy(url) => {
             ui.copy_text(url);
-            ui.toast("已复制订阅链接");
+            app.notify_success("已复制订阅链接");
         }
     }
 }
@@ -276,7 +276,7 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
             app.profile_ui.import_tried = false;
             app.core.import_profile(name, url);
             ui.close_dialog("import_profile");
-            ui.toast("正在导入订阅…");
+            app.notify_info("正在导入订阅…");
         }
     }
     if cancel {
@@ -302,7 +302,7 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
         if confirmed {
             app.core.delete_profile(id);
             app.profile_ui.deleting = None;
-            ui.toast(format!("已删除订阅「{name}」"));
+            app.notify_success(format!("已删除订阅「{name}」"));
         } else if ui.dialog_dismissed("delete_profile") {
             app.profile_ui.deleting = None;
         }

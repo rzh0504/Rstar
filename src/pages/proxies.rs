@@ -178,7 +178,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
 
     if test_all {
         app.core.test_all();
-        ui.toast("已开始测速全部节点");
+        app.notify_info("已开始测速全部节点");
     }
     if let Some(gi) = toggle_group {
         let name = app.core.groups[gi].name.clone();
@@ -194,6 +194,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         let group_name = app.core.groups[gi].name.clone();
         app.core.groups[gi].selected = ni;
         app.core.select_proxy(&group_name, &name);
-        ui.toast(format!("已切换到「{name}」"));
+        app.notify_info(format!("已切换到「{name}」"));
     }
 }

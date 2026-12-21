@@ -157,7 +157,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             if app.conn_ui.selected.as_deref() == Some(id.as_str()) {
                 app.conn_ui.selected = None;
             }
-            ui.toast("已关闭连接");
+            app.notify_info("已关闭连接");
         }
         if let Some(id) = open_detail {
             app.conn_ui.detail = Some(id);
@@ -178,7 +178,7 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
         let n = app.core.connections.len();
         app.core.close_all_connections();
         app.conn_ui.selected = None;
-        ui.toast(format!("已关闭 {n} 个连接"));
+        app.notify_info(format!("已关闭 {n} 个连接"));
     }
 
     if let Some(id) = &app.conn_ui.detail {

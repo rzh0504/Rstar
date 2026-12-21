@@ -41,10 +41,11 @@ pub struct CoreOptions {
     pub tun: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NoticeKind {
     Info,
     Success,
+    Warning,
     Error,
 }
 
@@ -373,14 +374,25 @@ impl Core {
         let was = self.poll_active.swap(active, Ordering::Relaxed);
         if active && !was && self.status.running {
             self.spawn(|shared| {
-                if let Ok(value) = shared.api.get("/connections") {
-                    let (items, memory) = parse_connections(&value);
-                    shared.emit(Event::Connections {
-                        items,
-                        memory_bytes: memory,
-                    });
+                if !refresh_configs(&shared) {
+                    return;
                 }
-                refresh_configs(&shared);
+                match shared.api.get("/connections") {
+                    Ok(value) => {
+                        let (items, memory) = parse_connections(&value);
+                        shared.emit(Event::Connections {
+                            items,
+                            memory_bytes: memory,
+                        });
+                    }
+                    Err(e) => {
+                        shared.emit(Event::Toast {
+                            message: format!("读取连接列表失败：{e}"),
+                            kind: NoticeKind::Error,
+                        });
+                        return;
+                    }
+                }
                 refresh_proxies(&shared);
             });
         }
@@ -395,7 +407,9 @@ impl Core {
     }
 
     pub fn refresh_configs_now(&mut self) {
-        self.spawn(|shared| refresh_configs(&shared));
+        self.spawn(|shared| {
+            refresh_configs(&shared);
+        });
     }
 
     /// Applies queued events from the core bridge and returns user-facing notices.
@@ -540,7 +554,7 @@ impl Core {
                                             "订阅「{}」已保存，但应用失败：{err}",
                                             profile.name
                                         ),
-                                        kind: NoticeKind::Error,
+                                        kind: NoticeKind::Warning,
                                     }),
                                     None => notices.push(Notice {
                                         message: format!("订阅「{}」{verb}", profile.name),
@@ -663,7 +677,7 @@ impl Core {
                         message: format!("切换模式失败：{e}"),
                         kind: NoticeKind::Error,
                     });
-                    refresh_configs(&shared);
+                    refresh_configs_quiet(&shared);
                 }
             }
         });
@@ -672,14 +686,15 @@ impl Core {
     pub fn select_proxy(&mut self, group: &str, node: &str) {
         let group = group.to_string();
         let node = node.to_string();
-        self.spawn(move |shared| {
-            if let Err(e) = shared.api.select_proxy(&group, &node) {
+        self.spawn(move |shared| match shared.api.select_proxy(&group, &node) {
+            Ok(()) => refresh_proxies(&shared),
+            Err(e) => {
                 shared.emit(Event::Toast {
                     message: format!("切换节点失败：{e}"),
                     kind: NoticeKind::Error,
                 });
+                refresh_proxies_quiet(&shared);
             }
-            refresh_proxies(&shared);
         });
     }
 
@@ -759,7 +774,7 @@ impl Core {
                         message: format!("修改混合端口失败：{e}"),
                         kind: NoticeKind::Error,
                     });
-                    refresh_configs(&shared);
+                    refresh_configs_quiet(&shared);
                 }
             }
         });
@@ -779,7 +794,7 @@ impl Core {
                         message: format!("修改局域网设置失败：{e}"),
                         kind: NoticeKind::Error,
                     });
-                    refresh_configs(&shared);
+                    refresh_configs_quiet(&shared);
                 }
             }
         });
@@ -794,17 +809,23 @@ impl Core {
                     if on {
                         thread::sleep(Duration::from_millis(400));
                     }
-                    if let Ok(value) = shared.api.get("/configs") {
-                        let cfg = parse_configs(&value);
-                        let actual = cfg.tun;
-                        shared.emit(Event::Configs(cfg));
-                        shared.update_runtime(|rt| rt.tun = actual);
-                        if on && !actual {
-                            shared.emit(Event::Toast {
-                                message: "TUN 模式启动失败，可能需要管理员权限".into(),
-                                kind: NoticeKind::Error,
-                            });
+                    match shared.api.get("/configs") {
+                        Ok(value) => {
+                            let cfg = parse_configs(&value);
+                            let actual = cfg.tun;
+                            shared.emit(Event::Configs(cfg));
+                            shared.update_runtime(|rt| rt.tun = actual);
+                            if on && !actual {
+                                shared.emit(Event::Toast {
+                                    message: "TUN 模式启动失败，可能需要管理员权限".into(),
+                                    kind: NoticeKind::Error,
+                                });
+                            }
                         }
+                        Err(e) => shared.emit(Event::Toast {
+                            message: format!("读取内核配置失败：{e}"),
+                            kind: NoticeKind::Error,
+                        }),
                     }
                 }
                 Err(e) => {
@@ -812,7 +833,7 @@ impl Core {
                         message: format!("TUN 模式切换失败：{e}"),
                         kind: NoticeKind::Error,
                     });
-                    refresh_configs(&shared);
+                    refresh_configs_quiet(&shared);
                 }
             }
         });
@@ -1401,31 +1422,71 @@ fn fetch_initial(api: &Api) -> Result<InitialSync, String> {
 }
 
 fn refresh_now(shared: &Shared) {
-    refresh_configs(shared);
+    if !refresh_configs(shared) {
+        return;
+    }
     refresh_proxies(shared);
     refresh_rules(shared);
 }
 
-fn refresh_configs(shared: &Shared) {
+fn refresh_configs(shared: &Shared) -> bool {
+    refresh_configs_with(shared, true)
+}
+
+fn refresh_configs_quiet(shared: &Shared) -> bool {
+    refresh_configs_with(shared, false)
+}
+
+fn refresh_configs_with(shared: &Shared, report: bool) -> bool {
     match shared.api.get("/configs") {
-        Ok(value) => shared.emit(Event::Configs(parse_configs(&value))),
-        Err(e) => shared.emit(Event::Toast {
-            message: format!("读取内核配置失败：{e}"),
-            kind: NoticeKind::Error,
-        }),
+        Ok(value) => {
+            shared.emit(Event::Configs(parse_configs(&value)));
+            true
+        }
+        Err(e) => {
+            if report {
+                shared.emit(Event::Toast {
+                    message: format!("读取内核配置失败：{e}"),
+                    kind: NoticeKind::Error,
+                });
+            }
+            false
+        }
     }
 }
 
 fn refresh_proxies(shared: &Shared) {
-    if let Ok(value) = shared.api.get_proxies() {
-        let (groups, nodes) = parse_proxies(&value);
-        shared.emit(Event::Proxies { groups, nodes });
+    refresh_proxies_with(shared, true);
+}
+
+fn refresh_proxies_quiet(shared: &Shared) {
+    refresh_proxies_with(shared, false);
+}
+
+fn refresh_proxies_with(shared: &Shared, report: bool) {
+    match shared.api.get_proxies() {
+        Ok(value) => {
+            let (groups, nodes) = parse_proxies(&value);
+            shared.emit(Event::Proxies { groups, nodes });
+        }
+        Err(e) => {
+            if report {
+                shared.emit(Event::Toast {
+                    message: format!("读取代理列表失败：{e}"),
+                    kind: NoticeKind::Error,
+                });
+            }
+        }
     }
 }
 
 fn refresh_rules(shared: &Shared) {
-    if let Ok(value) = shared.api.get_rules() {
-        shared.emit(Event::Rules(parse_rules(&value)));
+    match shared.api.get_rules() {
+        Ok(value) => shared.emit(Event::Rules(parse_rules(&value))),
+        Err(e) => shared.emit(Event::Toast {
+            message: format!("读取规则失败：{e}"),
+            kind: NoticeKind::Error,
+        }),
     }
 }
 

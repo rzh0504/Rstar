@@ -18,7 +18,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 .clicked()
             {
                 app.core.logs.clear();
-                ui.toast("日志已清空");
+                app.notify_info("日志已清空");
             }
         });
 

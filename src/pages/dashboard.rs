@@ -124,7 +124,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     });
     if restart_core {
         app.restart_core();
-        ui.toast("正在重启内核…");
+        app.notify_info("正在重启内核…");
     }
 }
 
@@ -141,7 +141,7 @@ fn mode_card(app: &mut Rstar, ui: &mut Ui<'_>) {
         let description = mode.description();
         if changed {
             app.core.set_mode(mode);
-            ui.toast(format!("已切换为{}模式", mode.label()));
+            app.notify_info(format!("已切换为{}模式", mode.label()));
         }
         ui.text(description).text_sm().muted();
         ui.separator();

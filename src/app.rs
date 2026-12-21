@@ -314,13 +314,53 @@ impl Rstar {
     }
 
     fn push_notice(&mut self, message: impl Into<String>, kind: NoticeKind) {
-        self.pending_notices.push(Notice {
-            message: message.into(),
-            kind,
-        });
+        let message = message.into();
+        if self
+            .pending_notices
+            .iter()
+            .any(|notice| notice.kind == kind && notice.message == message)
+        {
+            return;
+        }
+        self.pending_notices.push(Notice { message, kind });
         let len = self.pending_notices.len();
         if len > 16 {
             self.pending_notices.drain(..len - 16);
+        }
+    }
+
+    pub fn notify_info(&mut self, message: impl Into<String>) {
+        self.push_notice(message, NoticeKind::Info);
+    }
+
+    pub fn notify_success(&mut self, message: impl Into<String>) {
+        self.push_notice(message, NoticeKind::Success);
+    }
+
+    pub fn notify_warning(&mut self, message: impl Into<String>) {
+        self.push_notice(message, NoticeKind::Warning);
+    }
+
+    pub fn notify_error(&mut self, message: impl Into<String>) {
+        self.push_notice(message, NoticeKind::Error);
+    }
+
+    fn show_notices(&mut self, ui: &mut Ui<'_>) {
+        for notice in self.pending_notices.drain(..) {
+            match notice.kind {
+                NoticeKind::Info => {
+                    ui.toast(notice.message);
+                }
+                NoticeKind::Success => {
+                    ui.toast(notice.message).success();
+                }
+                NoticeKind::Warning => {
+                    ui.toast(notice.message).warning();
+                }
+                NoticeKind::Error => {
+                    ui.toast(notice.message).danger();
+                }
+            }
         }
     }
 
@@ -572,19 +612,7 @@ impl App for Rstar {
             ui.hide_window();
         }
         self.drain_core();
-        for notice in self.pending_notices.drain(..) {
-            match notice.kind {
-                NoticeKind::Info => {
-                    ui.toast(notice.message);
-                }
-                NoticeKind::Success => {
-                    ui.toast(notice.message).success();
-                }
-                NoticeKind::Error => {
-                    ui.toast(notice.message).danger();
-                }
-            }
-        }
+        self.show_notices(ui);
 
         let t = ui.theme();
         let scheme = self.active_scheme(&t);
@@ -700,17 +728,19 @@ impl App for Rstar {
 
         match self.sync_system_proxy() {
             Ok(SyncOutcome::Applied) => {
-                ui.toast("系统代理已开启");
+                self.notify_info("系统代理已开启");
             }
             Ok(SyncOutcome::Restored) => {
-                ui.toast("系统代理已关闭");
+                self.notify_info("系统代理已关闭");
             }
             Ok(_) => {}
             Err(message) => {
-                ui.toast(message).danger();
+                self.notify_error(message);
             }
         }
 
+        self.drain_core();
+        self.show_notices(ui);
         self.persist_prefs();
     }
 
@@ -784,10 +814,7 @@ impl App for Rstar {
                 }
                 TrayAction::HotkeyFailed => {
                     self.hotkey_failed = true;
-                    self.push_notice(
-                        "全局快捷键注册失败，可能已被其他程序占用",
-                        NoticeKind::Error,
-                    );
+                    self.notify_warning("全局快捷键注册失败，可能已被其他程序占用");
                 }
             }
         }

@@ -297,7 +297,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 if switch_row(ui, &mut app.settings.autostart, false, "开机自启", None) {
                     let enabled = app.settings.autostart;
                     if let Err(message) = crate::winutil::set_autostart(enabled) {
-                        ui.toast(message).danger();
+                        app.notify_error(message);
                     }
                 }
                 widgets::row_divider(ui);
@@ -319,7 +319,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 widgets::row_divider(ui);
                 let mut hotkey = app.settings.global_hotkey;
                 let mut hotkey_changed = false;
-                let danger = ui.theme().danger;
+                let warning = ui.theme().warning;
                 let reset_hotkey = widgets::setting_row(
                     ui,
                     "全局快捷键",
@@ -328,7 +328,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     |ui| {
                         ui.row().gap(8.0).items_center().children(|ui| {
                             if app.hotkey_failed && hotkey {
-                                ui.text("注册失败").text_sm().text_color(danger);
+                                ui.text("注册失败").text_sm().text_color(warning);
                             }
                             ui.kbd(
                                 Shortcut::parse(HOTKEY_SHORTCUT)
@@ -342,7 +342,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 if reset_hotkey || hotkey_changed {
                     let enabled = if reset_hotkey { false } else { hotkey };
                     if !app.set_global_hotkey(enabled) && enabled {
-                        ui.toast("全局快捷键注册失败，系统托盘不可用").danger();
+                        app.notify_warning("全局快捷键注册失败，系统托盘不可用");
                     }
                 }
             });
@@ -372,7 +372,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     });
     if restart_core {
         app.restart_core();
-        ui.toast("正在重启内核…");
+        app.notify_info("正在重启内核…");
     }
 }
 
@@ -488,7 +488,7 @@ fn font_row(app: &mut Rstar, ui: &mut Ui<'_>) {
     );
     if reset {
         app.settings.ui_font.clear();
-        ui.toast("界面字体已恢复为系统默认，重启后生效");
+        app.notify_info("界面字体已恢复为系统默认，重启后生效");
         return;
     }
     let Some(choice) = created.or(picked) else {
@@ -498,7 +498,7 @@ fn font_row(app: &mut Rstar, ui: &mut Ui<'_>) {
     if choice.is_empty() || choice == "系统默认" {
         if !app.settings.ui_font.is_empty() {
             app.settings.ui_font.clear();
-            ui.toast("界面字体已恢复为系统默认，重启后生效");
+            app.notify_info("界面字体已恢复为系统默认，重启后生效");
         }
         return;
     }
@@ -516,9 +516,9 @@ fn font_row(app: &mut Rstar, ui: &mut Ui<'_>) {
         let final_name = resolved.unwrap_or(choice);
         if app.settings.ui_font != final_name {
             app.settings.ui_font = final_name.clone();
-            ui.toast(format!("界面字体已设为「{final_name}」，重启后生效"));
+            app.notify_info(format!("界面字体已设为「{final_name}」，重启后生效"));
         }
     } else {
-        ui.toast(format!("未找到字体「{choice}」")).danger();
+        app.notify_error(format!("未找到字体「{choice}」"));
     }
 }
