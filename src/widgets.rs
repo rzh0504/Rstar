@@ -13,7 +13,11 @@ pub fn soft_bg(t: &Theme) -> Color {
 }
 
 /// A flat card: borderless tinted block (an optional 1px `border` for highlighted cards).
-pub fn card_flat(ui: &mut Ui<'_>, border: Option<Color>, content: impl FnOnce(&mut Ui<'_>)) {
+pub fn card_flat(
+    ui: &mut Ui<'_>,
+    border: Option<Color>,
+    content: impl FnOnce(&mut Ui<'_>),
+) -> Response {
     let t = ui.theme();
     let mut style = Style::column()
         .w_fill()
@@ -24,7 +28,7 @@ pub fn card_flat(ui: &mut Ui<'_>, border: Option<Color>, content: impl FnOnce(&m
     if let Some(color) = border {
         style = style.border(1.0, color);
     }
-    ui.container(style).children(content);
+    ui.container(style).children_with_response(content).1
 }
 
 pub fn delay_color(t: &Theme, delay: Delay) -> Color {

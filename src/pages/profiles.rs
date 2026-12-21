@@ -66,116 +66,65 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 let active = profile.active;
                 let updating = profile.updating;
                 ui.key(profile.id, |ui| {
-                    widgets::card_flat(
+                    let card = widgets::card_flat(
                         ui,
                         active.then_some(t.accent.alpha(0.5)),
                         |ui| {
-                        ui.row()
-                            .w_fill()
-                            .items_start()
-                            .gap(12.0)
-                            .children(|ui| {
-                                ui.icon(IconName::FileConfig)
-                                    .size(18.0)
-                                    .text_color(if active {
-                                        t.accent
-                                    } else {
-                                        t.muted_foreground
+                            ui.row()
+                                .w_fill()
+                                .items_start()
+                                .gap(12.0)
+                                .children(|ui| {
+                                    ui.icon(IconName::FileConfig)
+                                        .size(18.0)
+                                        .text_color(if active {
+                                            t.accent
+                                        } else {
+                                            t.muted_foreground
+                                        });
+                                    ui.column().w_fill().gap(3.0).children(|ui| {
+                                        ui.row().gap(8.0).items_center().children(|ui| {
+                                            ui.text(&profile.name)
+                                                .font_semibold()
+                                                .text_size(15.0);
+                                            if active {
+                                                ui.badge("使用中").primary();
+                                            }
+                                            if profile.has_override {
+                                                ui.badge("覆写");
+                                            }
+                                            if profile.has_script {
+                                                ui.badge("脚本");
+                                            }
+                                        });
+                                        let url_text = if profile.url.is_empty() {
+                                            "本地配置 · 无订阅链接"
+                                        } else {
+                                            profile.url.as_str()
+                                        };
+                                        ui.text(url_text)
+                                            .text_sm()
+                                            .mono()
+                                            .muted()
+                                            .truncate();
                                     });
-                                ui.column().w_fill().gap(3.0).children(|ui| {
-                                    ui.row().gap(8.0).items_center().children(|ui| {
-                                        ui.text(&profile.name)
-                                            .font_semibold()
-                                            .text_size(15.0);
-                                        if active {
-                                            ui.badge("使用中").primary();
-                                        }
-                                        if profile.has_override {
-                                            ui.badge("覆写");
-                                        }
-                                        if profile.has_script {
-                                            ui.badge("脚本");
-                                        }
-                                    });
-                                    let url_text = if profile.url.is_empty() {
-                                        "本地配置 · 无订阅链接"
-                                    } else {
-                                        profile.url.as_str()
-                                    };
-                                    ui.text(url_text)
-                                        .text_sm()
-                                        .mono()
-                                        .muted()
-                                        .truncate();
-                                });
-                                if !active
-                                    && !updating
-                                    && ui.button("使用").small().outline().clicked()
-                                {
-                                    action = Some(ProfileAction::Activate(profile.id));
-                                }
-                                if !profile.url.is_empty()
-                                    && ui
-                                        .button("更新")
-                                        .small()
-                                        .icon(IconName::Refresh)
-                                        .loading(updating)
-                                        .clicked()
-                                {
-                                    action = Some(ProfileAction::Update(profile.id));
-                                }
-                                let more = ui
-                                    .button("")
-                                    .icon(IconName::More)
-                                    .icon_only()
-                                    .ghost()
-                                    .small()
-                                    .tooltip("更多操作")
-                                    .response();
-                                ui.dropdown_menu(&more).children(|ui| {
-                                    if ui
-                                        .menu_item("编辑信息")
-                                        .icon(IconName::Edit)
-                                        .clicked()
+                                    if !active
+                                        && !updating
+                                        && ui.button("使用").small().outline().clicked()
                                     {
-                                        action = Some(ProfileAction::EditInfo(profile.id));
+                                        action = Some(ProfileAction::Activate(profile.id));
                                     }
-                                    if ui
-                                        .menu_item("覆写配置")
-                                        .icon(IconName::Brackets)
-                                        .clicked()
-                                    {
-                                        action = Some(ProfileAction::EditOverride(profile.id));
-                                    }
-                                    if ui
-                                        .menu_item("扩展脚本")
-                                        .icon(IconName::Code)
-                                        .clicked()
-                                    {
-                                        action = Some(ProfileAction::EditScript(profile.id));
-                                    }
-                                    ui.menu_separator();
-                                    if !profile.url.is_empty() {
-                                        if ui
-                                            .menu_item("复制链接")
-                                            .icon(IconName::Copy)
+                                    if !profile.url.is_empty()
+                                        && ui
+                                            .button("更新")
+                                            .small()
+                                            .icon(IconName::Refresh)
+                                            .loading(updating)
                                             .clicked()
-                                        {
-                                            action =
-                                                Some(ProfileAction::Copy(profile.url.clone()));
-                                        }
-                                        ui.menu_separator();
-                                    }
-                                    if ui
-                                        .menu_item("删除")
-                                        .icon(IconName::Trash)
-                                        .danger()
-                                        .clicked()
                                     {
-                                        action = Some(ProfileAction::Delete(profile.id));
+                                        action = Some(ProfileAction::Update(profile.id));
                                     }
                                 });
-                            });
                         ui.row()
                             .w_fill()
                             .gap(16.0)
@@ -226,6 +175,51 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             });
                     },
                 );
+                    let menu_theme = crate::theme::menu_theme(&t);
+                    ui.with_theme(menu_theme, |ui| {
+                        ui.context_menu(&card).children(|ui| {
+                            if ui
+                                .menu_item("编辑信息")
+                                .icon(IconName::Edit)
+                                .clicked()
+                            {
+                                action = Some(ProfileAction::EditInfo(profile.id));
+                            }
+                            if ui
+                                .menu_item("覆写配置")
+                                .icon(IconName::Brackets)
+                                .clicked()
+                            {
+                                action = Some(ProfileAction::EditOverride(profile.id));
+                            }
+                            if ui
+                                .menu_item("扩展脚本")
+                                .icon(IconName::Code)
+                                .clicked()
+                            {
+                                action = Some(ProfileAction::EditScript(profile.id));
+                            }
+                            ui.menu_separator();
+                            if !profile.url.is_empty() {
+                                if ui
+                                    .menu_item("复制链接")
+                                    .icon(IconName::Copy)
+                                    .clicked()
+                                {
+                                    action = Some(ProfileAction::Copy(profile.url.clone()));
+                                }
+                                ui.menu_separator();
+                            }
+                            if ui
+                                .menu_item("删除")
+                                .icon(IconName::Trash)
+                                .danger()
+                                .clicked()
+                            {
+                                action = Some(ProfileAction::Delete(profile.id));
+                            }
+                        });
+                    });
                 });
             }
         });
@@ -263,10 +257,14 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             }
         }
         ProfileAction::EditOverride(id) => {
-            app.open_editor(id, EditorKind::Override);
+            if app.open_editor(id, EditorKind::Override) {
+                crate::pages::editor::open_window(ui);
+            }
         }
         ProfileAction::EditScript(id) => {
-            app.open_editor(id, EditorKind::Script);
+            if app.open_editor(id, EditorKind::Script) {
+                crate::pages::editor::open_window(ui);
+            }
         }
     }
 }

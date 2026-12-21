@@ -438,9 +438,17 @@ impl Rstar {
         self.start_core();
     }
 
-    pub fn open_editor(&mut self, id: u64, kind: EditorKind) {
+    pub fn open_editor(&mut self, id: u64, kind: EditorKind) -> bool {
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.content != editor.original)
+        {
+            self.notify_warning("请先保存或关闭当前编辑器窗口");
+            return false;
+        }
         let Some(profile) = self.core.profiles.iter().find(|p| p.id == id) else {
-            return;
+            return false;
         };
         let profile_name = profile.name.clone();
         let content = match kind {
@@ -456,6 +464,7 @@ impl Rstar {
             error: None,
             confirm_discard: false,
         });
+        true
     }
 
     /// Applies the global hotkey switch; returns false when no tray is available.
@@ -613,11 +622,7 @@ impl Rstar {
             });
         });
         if requested != self.page {
-            if self.editor.is_some() {
-                self.notify_warning("请先保存或取消当前编辑");
-            } else {
-                self.page = requested;
-            }
+            self.page = requested;
         }
     }
 
@@ -665,11 +670,15 @@ impl Rstar {
 impl App for Rstar {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.core.attach_waker(ui.waker());
+        self.drain_core();
+        if ui.window() == pages::editor::window() {
+            pages::editor::show_window(self, ui);
+            return;
+        }
+        self.show_notices(ui);
         if std::mem::take(&mut self.pending_hide) {
             ui.hide_window();
         }
-        self.drain_core();
-        self.show_notices(ui);
 
         let t = ui.theme();
         let scheme = self.active_scheme(&t);
@@ -756,27 +765,20 @@ impl App for Rstar {
                             .rounded_tr(content_radii[1])
                             .rounded_br(content_radii[2])
                             .rounded_bl(content_radii[3]);
-                        ui.container(content).children(|ui| {
-                            if self.editor.is_some() {
-                                pages::editor::show(self, ui);
-                            } else {
-                                match self.page {
-                                    Page::Dashboard => pages::dashboard::show(self, ui),
-                                    Page::Proxies => pages::proxies::show(self, ui),
-                                    Page::Profiles => pages::profiles::show(self, ui),
-                                    Page::Connections => pages::connections::show(self, ui),
-                                    Page::Rules => pages::rules::show(self, ui),
-                                    Page::Logs => pages::logs::show(self, ui),
-                                    Page::Settings => pages::settings::show(self, ui),
-                                }
-                            }
+                        ui.container(content).children(|ui| match self.page {
+                            Page::Dashboard => pages::dashboard::show(self, ui),
+                            Page::Proxies => pages::proxies::show(self, ui),
+                            Page::Profiles => pages::profiles::show(self, ui),
+                            Page::Connections => pages::connections::show(self, ui),
+                            Page::Rules => pages::rules::show(self, ui),
+                            Page::Logs => pages::logs::show(self, ui),
+                            Page::Settings => pages::settings::show(self, ui),
                         });
                     });
             });
 
         pages::profiles::dialogs(self, ui);
         pages::connections::dialogs(self, ui);
-        pages::editor::dialogs(self, ui);
 
         if self.page != self.last_page {
             self.last_page = self.page;
@@ -808,7 +810,21 @@ impl App for Rstar {
         self.persist_prefs();
     }
 
-    fn close_requested(&mut self, _window: Window) -> bool {        self.commit_all_pending_settings();
+    fn close_requested(&mut self, window: Window) -> bool {
+        if window == pages::editor::window() {
+            if let Some(editor) = &mut self.editor
+                && editor.content != editor.original
+            {
+                editor.confirm_discard = true;
+                if let Some(waker) = &self.app_waker {
+                    waker.wake();
+                }
+                return false;
+            }
+            self.editor = None;
+            return true;
+        }
+        self.commit_all_pending_settings();
         self.persist_prefs();
         if self.settings.close_to_tray && self.tray.is_some() {
             self.pending_hide = true;
