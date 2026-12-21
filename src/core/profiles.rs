@@ -174,7 +174,7 @@ pub fn build_core_config(profile_yaml: &str, cfg: &RuntimeConfig) -> String {
             "external-controller",
             format!("127.0.0.1:{}", cfg.controller_port),
         ),
-        ("secret", cfg.secret.clone()),
+        ("secret", format!("\"{}\"", cfg.secret)),
         ("memory-watchdog", cfg.watchdog.to_string()),
         (
             "memory-limit",
@@ -190,11 +190,16 @@ pub fn build_core_config(profile_yaml: &str, cfg: &RuntimeConfig) -> String {
 
 /// Replaces or prepends the given top-level scalar keys, leaving the rest of the YAML intact.
 pub fn inject_managed(yaml: &str, managed: &[(&str, String)]) -> String {
-    let mut out: Vec<String> = managed
-        .iter()
-        .map(|(key, value)| format!("{key}: {value}"))
-        .collect();
+    let mut out: Vec<String> = Vec::new();
     let mut lines = yaml.lines().peekable();
+    if lines.peek().is_some_and(|line| line.trim_end() == "---") {
+        out.push(lines.next().unwrap_or_default().to_string());
+    }
+    out.extend(
+        managed
+            .iter()
+            .map(|(key, value)| format!("{key}: {value}")),
+    );
     while let Some(line) = lines.next() {
         let trimmed_start = line.trim_start();
         let is_top = !line.starts_with(' ')
@@ -543,7 +548,7 @@ mod tests {
         assert!(out.starts_with("mixed-port: 7890\n"));
         assert!(out.contains("allow-lan: false\n"));
         assert!(out.contains("external-controller: 127.0.0.1:19090\n"));
-        assert!(out.contains("secret: s3cret\n"));
+        assert!(out.contains("secret: \"s3cret\"\n"));
         assert!(out.contains("memory-watchdog: true\n"));
         assert!(out.contains("memory-limit: 50331648\n"));
         assert!(!out.contains("mixed-port: 1234"));
@@ -552,6 +557,13 @@ mod tests {
         assert!(out.contains("  - name: a\n    type: ss\n"));
         assert!(out.contains("# keep me\n"));
         assert!(out.contains("rules:\n  - MATCH,DIRECT\n"));
+    }
+
+    #[test]
+    fn keeps_document_start_before_managed_keys() {
+        let yaml = "---\nproxies:\n  - name: a\n    type: ss\n";
+        let out = inject_managed(yaml, &[("mixed-port", "7890".into())]);
+        assert!(out.starts_with("---\nmixed-port: 7890\nproxies:\n"));
     }
 
     #[test]
