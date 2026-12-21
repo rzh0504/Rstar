@@ -1,7 +1,7 @@
 use cpui::{IconName, Ui};
 
 use crate::app::{Page, Rstar};
-use crate::model::{Mode, Net, fmt_traffic};
+use crate::model::{GroupKind, Mode, Net, fmt_traffic};
 use crate::widgets;
 
 const MODES: [(Mode, &str); 3] = [
@@ -198,13 +198,21 @@ fn node_card(app: &mut Rstar, ui: &mut Ui<'_>) {
             ui.text("暂无代理组，导入订阅后显示").text_sm().muted();
             return;
         }
-        for (idx, group) in app.core.groups.iter().take(3).enumerate() {
+        let mut shown = 0usize;
+        for group in app
+            .core
+            .groups
+            .iter()
+            .filter(|group| group.kind == GroupKind::Selector)
+            .take(3)
+        {
             let Some(current) = group.current() else {
                 continue;
             };
-            if idx > 0 {
+            if shown > 0 {
                 ui.separator();
             }
+            shown += 1;
             let delay_label = current.delay.label();
             let delay_color = widgets::delay_color(&t, current.delay);
             ui.row()
@@ -223,6 +231,9 @@ fn node_card(app: &mut Rstar, ui: &mut Ui<'_>) {
                         .text_color(delay_color)
                         .tabular_nums(true);
                 });
+        }
+        if shown == 0 {
+            ui.text("暂无手动选择分组").text_sm().muted();
         }
     });
 }

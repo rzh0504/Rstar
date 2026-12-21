@@ -74,11 +74,15 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 shown_any = true;
                 let testing = app.core.testing.contains(&group.name);
                 let selectable = group.kind == GroupKind::Selector;
-                let current_label = match group.current() {
-                    Some(current) if !testing => {
-                        format!("当前 {} · {}", current.name, current.delay.label())
-                    }
-                    _ => "测速中…".to_string(),
+                let current_label = if testing {
+                    "测速中…".to_string()
+                } else if selectable {
+                    group
+                        .current()
+                        .map(|current| format!("当前 {} · {}", current.name, current.delay.label()))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
                 };
 
                 let open = searching || app.proxy_ui.expanded.contains(group.name.as_str());
@@ -114,10 +118,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 ui.text(&group.name).font_semibold().text_size(15.0);
                                 ui.badge(group.kind.label());
                                 ui.spacer();
-                                ui.text(current_label)
-                                    .text_sm()
-                                    .muted()
-                                    .truncate();
+                                if !current_label.is_empty() {
+                                    ui.text(&current_label)
+                                        .text_sm()
+                                        .muted()
+                                        .truncate();
+                                }
                                 if ui
                                     .button("测速")
                                     .icon(IconName::Refresh)
@@ -137,7 +143,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         name: &node.name,
                                         proto: &node.proto,
                                         delay: node.delay,
-                                        selected: group.selected == ni,
+                                        selected: selectable && group.selected == ni,
                                         testing,
                                         selectable,
                                     });
