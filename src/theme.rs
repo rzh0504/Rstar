@@ -232,6 +232,16 @@ pub fn sidebar_theme(s: &Scheme, main: Theme) -> Theme {
     let accent = Color::hex(s.accent);
     Theme {
         muted: card.mix(accent, if s.dark { 0.32 } else { 0.16 }),
+        radius_sm: 8.0,
         ..main
+    }
+}
+
+/// Local theme for menus, giving the panel a slightly larger corner radius than controls.
+pub fn menu_theme(main: &Theme) -> Theme {
+    Theme {
+        radius: 8.0,
+        radius_sm: 6.0,
+        ..*main
     }
 }
