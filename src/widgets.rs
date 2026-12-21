@@ -78,6 +78,11 @@ fn group_colors(t: &Theme) -> (Color, Color, Color) {
     )
 }
 
+/// Padding between a settings group's fill and its rows.
+const GROUP_PAD: f32 = 4.0;
+/// The settings group's corner radius beyond `theme.radius_lg`.
+const GROUP_RADIUS_BONUS: f32 = 2.0;
+
 /// A settings group: a muted title above a borderless rounded fill that lists its rows.
 pub fn settings_group(ui: &mut Ui<'_>, title: &str, rows: impl FnOnce(&mut Ui<'_>)) {
     let t = ui.theme();
@@ -86,9 +91,9 @@ pub fn settings_group(ui: &mut Ui<'_>, title: &str, rows: impl FnOnce(&mut Ui<'_
         ui.text(title).text_sm().muted().font_medium();
         let group = Style::column()
             .w_fill()
-            .p(4.0)
+            .p(GROUP_PAD)
             .bg(bg)
-            .rounded(t.radius_lg + 2.0);
+            .rounded(t.radius_lg + GROUP_RADIUS_BONUS);
         ui.container(group).children(rows);
     });
 }
@@ -121,7 +126,7 @@ pub fn setting_row(
         .py(10.0)
         .items_center()
         .justify_between()
-        .rounded(t.radius);
+        .rounded(t.radius_lg + GROUP_RADIUS_BONUS - GROUP_PAD);
     let mut reset = false;
     ui.container(row).hover(|s| s.bg(hover)).children(|ui| {
         ui.row().gap(6.0).items_center().children(|ui| {
@@ -515,11 +520,6 @@ impl Widget for SchemeTile {
             let ink = if s.dark { Color::hex(0xffffff) } else { Color::hex(0x000000) };
             let selected_row = card.mix(Color::hex(s.accent), if s.dark { 0.34 } else { 0.16 });
 
-            p.rounded(
-                Rect::new(thumb.x - 0.5, thumb.y - 0.5, thumb.w + 1.0, thumb.h + 1.0),
-                radius + 0.5,
-                ink.mix(frame, 0.12),
-            );
             p.rounded(thumb, radius, frame);
 
             let (x, y, w, h) = (thumb.x, thumb.y, thumb.w, thumb.h);

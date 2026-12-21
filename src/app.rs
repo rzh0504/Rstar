@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -85,6 +86,8 @@ impl LevelFilter {
 #[derive(Default)]
 pub struct ProxyUi {
     pub query: String,
+    /// Names of proxy groups the user expanded; groups start collapsed.
+    pub expanded: HashSet<String>,
 }
 
 #[derive(Default)]

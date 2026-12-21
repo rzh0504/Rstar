@@ -19,10 +19,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let now = Instant::now();
     let any_testing = app.demo.any_testing(now);
     let query = app.proxy_ui.query.trim().to_lowercase();
+    let searching = !query.is_empty();
     let t = ui.theme();
     let accent_line = app.accent_line(&t);
     let mut test_group: Option<usize> = None;
     let mut picked: Option<(usize, usize)> = None;
+    let mut toggle_group: Option<usize> = None;
     let mut test_all = false;
 
     ui.scroll().fill().children(|ui| {
@@ -85,6 +87,8 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     )
                 };
 
+                let open = searching || app.proxy_ui.expanded.contains(group.name.as_str());
+
                 ui.key(group.name.as_str(), |ui| {
                     widgets::card_flat(ui, None, |ui| {
                         ui.row()
@@ -92,6 +96,24 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             .items_center()
                             .gap(8.0)
                             .children(|ui| {
+                                if !searching {
+                                    let chevron = if open {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    };
+                                    if ui
+                                        .button("")
+                                        .icon(chevron)
+                                        .icon_only()
+                                        .ghost()
+                                        .small()
+                                        .tooltip(if open { "折叠分组" } else { "展开分组" })
+                                        .clicked()
+                                    {
+                                        toggle_group = Some(gi);
+                                    }
+                                }
                                 ui.icon(group_icon(group.kind))
                                     .size(16.0)
                                     .text_color(accent_line);
@@ -113,21 +135,23 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                     test_group = Some(gi);
                                 }
                             });
-                        ui.grid(228.0).w_fill().gap(8.0).children(|ui| {
-                            for &ni in &matches {
-                                let node = &group.nodes[ni];
-                                let tile = ui.add(widgets::NodeTile {
-                                    name: &node.name,
-                                    proto: node.proto,
-                                    delay: node.delay,
-                                    selected: group.selected == ni,
-                                    testing,
-                                });
-                                if tile.clicked() {
-                                    picked = Some((gi, ni));
+                        if open {
+                            ui.grid(228.0).w_fill().gap(8.0).children(|ui| {
+                                for &ni in &matches {
+                                    let node = &group.nodes[ni];
+                                    let tile = ui.add(widgets::NodeTile {
+                                        name: &node.name,
+                                        proto: node.proto,
+                                        delay: node.delay,
+                                        selected: group.selected == ni,
+                                        testing,
+                                    });
+                                    if tile.clicked() {
+                                        picked = Some((gi, ni));
+                                    }
                                 }
-                            }
-                        });
+                            });
+                        }
                     });
                 });
             }
@@ -145,6 +169,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         app.demo
             .push_log(LogLevel::Info, "delay test started for all groups");
         ui.toast("已开始测速全部节点（演示）");
+    }
+    if let Some(gi) = toggle_group {
+        let name = app.demo.groups[gi].name.clone();
+        if !app.proxy_ui.expanded.remove(&name) {
+            app.proxy_ui.expanded.insert(name);
+        }
     }
     if let Some(gi) = test_group {
         app.demo.test_group(gi, now);
