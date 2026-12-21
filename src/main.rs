@@ -9,6 +9,7 @@ mod store;
 mod sysproxy;
 mod theme;
 mod tray;
+mod update;
 mod widgets;
 mod winutil;
 

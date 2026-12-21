@@ -1056,6 +1056,71 @@ impl Core {
         });
     }
 
+    pub fn import_local_profile(&mut self, name: String, content: String) -> Result<(), String> {
+        let Some(shared) = self.shared.clone() else {
+            return Err("内核未启动，无法校验配置文件".into());
+        };
+        let content = content.trim_start_matches('\u{feff}').to_string();
+        if content.trim().is_empty() {
+            return Err("配置文件内容为空".into());
+        }
+        serde_saphyr::from_str::<Value>(&content).map_err(|e| format!("YAML 解析失败：{e}"))?;
+        let id = self.next_id;
+        self.next_id += 1;
+        shared.unmark_removed(id);
+        let name = if name.trim().is_empty() {
+            format!("本地配置 {id}")
+        } else {
+            name.trim().to_string()
+        };
+        let nodes = profiles::count_proxies(&content);
+        self.profiles.push(Profile {
+            id,
+            name,
+            url: String::new(),
+            updated_secs: now_unix(),
+            nodes,
+            used_bytes: 0,
+            total_bytes: 0,
+            interval_hours: 0,
+            active: false,
+            updating: true,
+            has_override: false,
+            has_script: false,
+        });
+        profiles::save(&self.paths, &self.profiles);
+        self.reschedule();
+        let paths = self.paths.clone();
+        spawn_worker(move || {
+            let result = (|| -> Result<ProfileUpdate, String> {
+                let _ = fs::create_dir_all(&paths.core_home);
+                let tmp = temp_config_path(&shared, &format!("pending-local-{id}"));
+                fs::write(&tmp, &content).map_err(|e| format!("写入临时文件失败：{e}"))?;
+                let valid = profiles::validate_profile(&shared.bin, &tmp);
+                let _ = fs::remove_file(&tmp);
+                valid?;
+                let _ = fs::create_dir_all(&paths.profiles_dir);
+                fs::write(paths.profile_file(id), &content)
+                    .map_err(|e| format!("保存配置文件失败：{e}"))?;
+                Ok(ProfileUpdate {
+                    updated_secs: now_unix(),
+                    nodes,
+                    used_bytes: 0,
+                    total_bytes: 0,
+                    interval_hours: Some(0),
+                    apply_error: None,
+                })
+            })();
+            shared.emit(Event::ProfileUpdated {
+                id,
+                remove_on_fail: true,
+                name_override: None,
+                result,
+            });
+        });
+        Ok(())
+    }
+
     pub fn update_profile(&mut self, id: u64) {
         let Some(shared) = self.shared.clone() else {
             return;

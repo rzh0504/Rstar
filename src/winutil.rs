@@ -304,6 +304,38 @@ mod imp {
         }
     }
 
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            op: *const u16,
+            file: *const u16,
+            params: *const u16,
+            dir: *const u16,
+            show: i32,
+        ) -> *mut c_void;
+    }
+
+    pub fn open_url(url: &str) -> Result<(), String> {
+        let op = wide("open");
+        let file = wide(url);
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if result as isize > 32 {
+            Ok(())
+        } else {
+            Err(format!("无法打开链接（{}）", result as isize))
+        }
+    }
+
     pub fn set_autostart(enabled: bool) -> Result<(), String> {
         if enabled {
             let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径：{e}"))?;
@@ -333,6 +365,9 @@ mod imp {
         Err("仅支持 Windows".into())
     }
     pub fn refresh_internet() {}
+    pub fn open_url(_url: &str) -> Result<(), String> {
+        Err("仅支持 Windows".into())
+    }
     pub fn set_autostart(_enabled: bool) -> Result<(), String> {
         Err("仅支持 Windows".into())
     }

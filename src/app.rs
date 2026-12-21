@@ -14,6 +14,7 @@ use crate::store;
 use crate::sysproxy::{SyncOutcome, SystemProxy};
 use crate::theme;
 use crate::tray::{Tray, TrayAction};
+use crate::update::UpdateInfo;
 use crate::widgets;
 use crate::winutil;
 
@@ -253,6 +254,9 @@ pub struct Rstar {
     pending_hide: bool,
     pending_notices: Vec<Notice>,
     pub hotkey_failed: bool,
+    pub update_checking: bool,
+    update_rx: Option<Receiver<Result<Option<UpdateInfo>, String>>>,
+    pub update_info: Option<UpdateInfo>,
 }
 
 impl Rstar {
@@ -283,6 +287,9 @@ impl Rstar {
             pending_hide: false,
             pending_notices: Vec::new(),
             hotkey_failed: false,
+            update_checking: false,
+            update_rx: None,
+            update_info: None,
         };
         store::load(&mut app);
         app.last_saved = store::fingerprint(&app);
@@ -442,6 +449,40 @@ impl Rstar {
     pub fn restart_core(&mut self) {
         self.commit_all_pending_settings();
         self.start_core();
+    }
+
+    pub fn check_update(&mut self, waker: Waker) {
+        if self.update_checking {
+            return;
+        }
+        self.update_checking = true;
+        self.update_info = None;
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let result = crate::update::check();
+            let _ = tx.send(result);
+            waker.wake();
+        });
+        self.update_rx = Some(rx);
+    }
+
+    fn poll_update(&mut self) {
+        let Some(rx) = &self.update_rx else {
+            return;
+        };
+        let Ok(result) = rx.try_recv() else {
+            return;
+        };
+        self.update_rx = None;
+        self.update_checking = false;
+        match result {
+            Ok(Some(info)) => {
+                self.notify_success(format!("发现新版本 v{}", info.version));
+                self.update_info = Some(info);
+            }
+            Ok(None) => self.notify_success("当前已是最新版本"),
+            Err(e) => self.notify_error(format!("检查更新失败：{e}")),
+        }
     }
 
     pub fn open_editor(&mut self, id: u64, kind: EditorKind) -> bool {
@@ -785,6 +826,7 @@ impl App for Rstar {
 
         pages::profiles::dialogs(self, ui);
         pages::connections::dialogs(self, ui);
+        pages::settings::dialogs(self, ui);
 
         if self.page != self.last_page {
             self.last_page = self.page;
@@ -866,6 +908,7 @@ impl App for Rstar {
             }
         }
         self.drain_core();
+        self.poll_update();
         self.flush_due_pending_settings();
         match self.sync_system_proxy() {
             Ok(SyncOutcome::Applied) => {

@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use cpui::{Appearance, Color, IconName, Shortcut, Ui};
+use cpui::{Appearance, Color, IconName, Shortcut, Style, Ui};
 
 use crate::app::{DEFAULT_UI_FONT_SIZE, Page, Rstar};
 use crate::theme;
@@ -362,6 +362,17 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 .text_sm()
                                 .muted();
                         });
+                        ui.spacer();
+                        if ui
+                            .button("检查更新")
+                            .outline()
+                            .small()
+                            .loading(app.update_checking)
+                            .disabled(app.update_checking)
+                            .clicked()
+                        {
+                            app.check_update(ui.waker());
+                        }
                     });
                 widgets::row_divider(ui);
                 widgets::setting_row(ui, "界面框架", None, false, |ui| {
@@ -373,6 +384,63 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     if restart_core {
         app.restart_core();
         app.notify_info("正在重启内核…");
+    }
+}
+
+pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
+    let Some(info) = app.update_info.take() else {
+        return;
+    };
+    ui.open_dialog("update_available");
+    let mut close = false;
+    let mut open = false;
+    let _ = ui
+        .dialog("update_available")
+        .title(format!("发现新版本 v{}", info.version))
+        .children(|ui| {
+            ui.column().w_fill().gap(12.0).children(|ui| {
+                ui.text(format!(
+                    "当前版本 v{}，最新版本 v{}",
+                    crate::update::current_version(),
+                    info.version
+                ))
+                .text_sm()
+                .muted();
+                if !info.notes.is_empty() {
+                    let t = ui.theme();
+                    ui.container(
+                        Style::column()
+                            .w_fill()
+                            .p(10.0)
+                            .rounded(t.radius_lg + 2.0)
+                            .bg(widgets::soft_bg(&t)),
+                    )
+                    .children(|ui| {
+                        ui.scroll().w_fill().h(160.0).children(|ui| {
+                            ui.text(&info.notes).text_sm();
+                        });
+                    });
+                }
+                ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+                    if ui.button("关闭").outline().clicked() {
+                        close = true;
+                    }
+                    if ui.button("打开下载页").primary().clicked() {
+                        open = true;
+                    }
+                });
+            });
+        });
+    if open {
+        if let Err(e) = crate::winutil::open_url(&info.url) {
+            app.notify_error(e);
+        }
+        close = true;
+    }
+    if close || ui.dialog_dismissed("update_available") {
+        ui.close_dialog("update_available");
+    } else {
+        app.update_info = Some(info);
     }
 }
 
