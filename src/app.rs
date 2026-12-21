@@ -207,6 +207,7 @@ pub struct SettingsUi {
 
 pub struct Rstar {
     pub page: Page,
+    last_page: Page,
     pub core: Core,
     pub settings: Settings,
     pub settings_ui: SettingsUi,
@@ -235,6 +236,7 @@ impl Rstar {
     pub fn new() -> Rstar {
         let mut app = Rstar {
             page: Page::Dashboard,
+            last_page: Page::Dashboard,
             core: Core::new(),
             settings: Settings::default(),
             settings_ui: SettingsUi::default(),
@@ -698,6 +700,13 @@ impl App for Rstar {
         pages::profiles::dialogs(self, ui);
         pages::connections::dialogs(self, ui);
 
+        if self.page != self.last_page {
+            self.last_page = self.page;
+            if self.page == Page::Rules {
+                self.core.refresh_rules_now();
+            }
+        }
+
         self.flush_pending_settings(self.page != Page::Settings, ui);
 
         match self.sync_system_proxy() {
@@ -716,8 +725,7 @@ impl App for Rstar {
         self.persist_prefs();
     }
 
-    fn close_requested(&mut self, _window: Window) -> bool {
-        self.commit_all_pending_settings();
+    fn close_requested(&mut self, _window: Window) -> bool {        self.commit_all_pending_settings();
         self.persist_prefs();
         if self.settings.close_to_tray && self.tray.is_some() {
             self.pending_hide = true;
@@ -764,6 +772,8 @@ impl App for Rstar {
             Ok(_) => {}
             Err(message) => self.push_notice(message, NoticeKind::Error),
         }
+        let mut poll_active =
+            app.is_window_visible(Window::MAIN) && !app.is_window_minimized(Window::MAIN);
         while let Some(action) = self.tray.as_ref().and_then(Tray::try_recv) {
             match action {
                 TrayAction::Toggle => {
@@ -772,8 +782,10 @@ impl App for Rstar {
                         && !app.is_window_minimized(Window::MAIN)
                     {
                         app.hide_window(Window::MAIN);
+                        poll_active = false;
                     } else {
                         app.focus_window(Window::MAIN);
+                        poll_active = true;
                     }
                 }
                 TrayAction::Quit => {
@@ -792,7 +804,9 @@ impl App for Rstar {
         }
         if std::mem::take(&mut self.pending_hide) && app.is_window_visible(Window::MAIN) {
             app.hide_window(Window::MAIN);
+            poll_active = false;
         }
+        self.core.set_poll_active(poll_active);
         if app.windows().is_empty() {
             app.quit();
         }

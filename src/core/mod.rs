@@ -64,6 +64,7 @@ struct Shared {
     child: Mutex<Option<Child>>,
     config_lock: Mutex<()>,
     removed: Mutex<HashSet<u64>>,
+    poll_active: Arc<AtomicBool>,
 }
 
 impl Shared {
@@ -202,6 +203,7 @@ pub struct Core {
     paths: profiles::Paths,
     next_id: u64,
     waker_set: bool,
+    poll_active: Arc<AtomicBool>,
 }
 
 impl Default for Core {
@@ -234,6 +236,7 @@ impl Core {
             paths: profiles::Paths::new(),
             next_id: 1,
             waker_set: false,
+            poll_active: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -330,6 +333,7 @@ impl Core {
                     child: Mutex::new(Some(child)),
                     config_lock: Mutex::new(()),
                     removed: Mutex::new(HashSet::new()),
+                    poll_active: self.poll_active.clone(),
                 });
                 if let Some(stderr) = stderr {
                     spawn_stderr_thread(stderr, shared.clone());
@@ -364,6 +368,14 @@ impl Core {
             }
             self.waker_set = true;
         }
+    }
+
+    pub fn set_poll_active(&self, active: bool) {
+        self.poll_active.store(active, Ordering::Relaxed);
+    }
+
+    pub fn refresh_rules_now(&mut self) {
+        self.spawn(|shared| refresh_rules(&shared));
     }
 
     /// Applies queued events from the core bridge and returns user-facing notices.
@@ -1250,29 +1262,44 @@ fn spawn_poller(shared: Arc<Shared>) {
                         shared.emit(Event::Online {
                             version: bundle.version,
                         });
+                        refresh_rules(&shared);
                     }
                     shared.emit(Event::Configs(bundle.configs));
                     shared.emit(Event::Proxies {
                         groups: bundle.groups,
                         nodes: bundle.nodes,
                     });
-                    shared.emit(Event::Rules(bundle.rules));
-                    sleep_interruptible(&shared.stop, Duration::from_millis(2000));
+                    let active = shared.poll_active.load(Ordering::Relaxed);
+                    let delay = if active {
+                        Duration::from_millis(2000)
+                    } else {
+                        Duration::from_millis(15000)
+                    };
+                    sleep_poll(&shared, delay, !active);
                 }
                 Err(_) => {
                     online = false;
-                    sleep_interruptible(&shared.stop, Duration::from_millis(300));
+                    let active = shared.poll_active.load(Ordering::Relaxed);
+                    let delay = if active {
+                        Duration::from_millis(300)
+                    } else {
+                        Duration::from_millis(2000)
+                    };
+                    sleep_poll(&shared, delay, !active);
                 }
             }
         }
     });
 }
 
-fn sleep_interruptible(stop: &AtomicBool, total: Duration) {
+fn sleep_poll(shared: &Shared, total: Duration, wake_on_active: bool) {
     let step = Duration::from_millis(100);
     let mut elapsed = Duration::ZERO;
     while elapsed < total {
-        if stop.load(Ordering::Relaxed) {
+        if shared.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        if wake_on_active && shared.poll_active.load(Ordering::Relaxed) {
             return;
         }
         thread::sleep(step);
@@ -1285,20 +1312,17 @@ struct Bundle {
     configs: ConfigView,
     groups: Vec<ProxyGroup>,
     nodes: u32,
-    rules: Vec<RuleEntry>,
 }
 
 fn fetch_bundle(api: &Api) -> Result<Bundle, String> {
     let version = api.version()?;
     let configs = parse_configs(&api.get("/configs")?);
     let (groups, nodes) = parse_proxies(&api.get_proxies()?);
-    let rules = parse_rules(&api.get_rules()?);
     Ok(Bundle {
         version,
         configs,
         groups,
         nodes,
-        rules,
     })
 }
 
