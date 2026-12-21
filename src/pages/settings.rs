@@ -4,6 +4,7 @@ use cpui::{Appearance, Color, IconName, Shortcut, Ui};
 
 use crate::app::{DEFAULT_UI_FONT_SIZE, Page, Rstar};
 use crate::theme;
+use crate::tray::HOTKEY_SHORTCUT;
 use crate::widgets;
 
 const APPEARANCES: [(Appearance, &str); 3] = [
@@ -316,15 +317,34 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     None,
                 );
                 widgets::row_divider(ui);
-                widgets::setting_row(
+                let mut hotkey = app.settings.global_hotkey;
+                let mut hotkey_changed = false;
+                let danger = ui.theme().danger;
+                let reset_hotkey = widgets::setting_row(
                     ui,
-                    "显示主窗口",
-                    Some("全局快捷键：在任何应用中唤出或隐藏主窗口"),
-                    false,
+                    "全局快捷键",
+                    Some("在任何应用中显示或隐藏主窗口"),
+                    hotkey,
                     |ui| {
-                        ui.kbd(Shortcut::parse("mod-shift-r").unwrap_or(Shortcut::command('r')));
+                        ui.row().gap(8.0).items_center().children(|ui| {
+                            if app.hotkey_failed && hotkey {
+                                ui.text("注册失败").text_sm().text_color(danger);
+                            }
+                            ui.kbd(
+                                Shortcut::parse(HOTKEY_SHORTCUT)
+                                    .unwrap_or(Shortcut::command('r')),
+                            );
+                            hotkey_changed =
+                                ui.switch(&mut hotkey, "").aria_label("全局快捷键").changed();
+                        });
                     },
                 );
+                if reset_hotkey || hotkey_changed {
+                    let enabled = if reset_hotkey { false } else { hotkey };
+                    if !app.set_global_hotkey(enabled) && enabled {
+                        ui.toast("全局快捷键注册失败，系统托盘不可用").danger();
+                    }
+                }
             });
 
             widgets::settings_group(ui, "关于", |ui| {

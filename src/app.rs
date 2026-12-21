@@ -156,6 +156,7 @@ pub struct Settings {
     pub start_minimized: bool,
     pub close_to_tray: bool,
     pub compact: bool,
+    pub global_hotkey: bool,
 }
 
 impl Default for Settings {
@@ -169,6 +170,7 @@ impl Default for Settings {
             start_minimized: false,
             close_to_tray: true,
             compact: false,
+            global_hotkey: false,
         }
     }
 }
@@ -222,6 +224,7 @@ pub struct Rstar {
     app_waker: Option<Waker>,
     pending_hide: bool,
     pending_notices: Vec<Notice>,
+    pub hotkey_failed: bool,
 }
 
 impl Rstar {
@@ -249,6 +252,7 @@ impl Rstar {
             app_waker: None,
             pending_hide: false,
             pending_notices: Vec::new(),
+            hotkey_failed: false,
         };
         store::load(&mut app);
         app.last_saved = store::serialize(&app);
@@ -367,6 +371,19 @@ impl Rstar {
     pub fn restart_core(&mut self) {
         self.commit_all_pending_settings();
         self.start_core();
+    }
+
+    /// Applies the global hotkey switch; returns false when no tray is available.
+    pub fn set_global_hotkey(&mut self, enabled: bool) -> bool {
+        self.settings.global_hotkey = enabled;
+        self.hotkey_failed = false;
+        if let Some(tray) = &self.tray {
+            tray.set_hotkey(enabled);
+            true
+        } else {
+            self.hotkey_failed = enabled;
+            false
+        }
     }
 
     pub fn light_theme(&self) -> Theme {
@@ -717,8 +734,14 @@ impl App for Rstar {
             self.tray = Tray::spawn();
             if let Some(tray) = &self.tray {
                 tray.set_waker(waker);
-            } else if self.settings.start_minimized && !app.is_window_visible(Window::MAIN) {
-                app.show_window(Window::MAIN);
+                tray.set_hotkey(self.settings.global_hotkey);
+            } else {
+                if self.settings.global_hotkey {
+                    self.hotkey_failed = true;
+                }
+                if self.settings.start_minimized && !app.is_window_visible(Window::MAIN) {
+                    app.show_window(Window::MAIN);
+                }
             }
             if self.settings.autostart {
                 let _ = winutil::set_autostart(true);
@@ -752,6 +775,13 @@ impl App for Rstar {
                     self.commit_all_pending_settings();
                     self.persist_prefs();
                     app.quit();
+                }
+                TrayAction::HotkeyFailed => {
+                    self.hotkey_failed = true;
+                    self.push_notice(
+                        "全局快捷键注册失败，可能已被其他程序占用",
+                        NoticeKind::Error,
+                    );
                 }
             }
         }

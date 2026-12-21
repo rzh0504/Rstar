@@ -1,9 +1,13 @@
 //! Windows system tray icon, context menu and the global show/hide hotkey.
 
+/// Shortcut text shown in settings; the tray registers Ctrl+Alt+R.
+pub const HOTKEY_SHORTCUT: &str = "mod-alt-r";
+
 #[derive(Clone, Copy, Debug)]
 pub enum TrayAction {
     Toggle,
     Quit,
+    HotkeyFailed,
 }
 
 #[cfg(windows)]
@@ -37,6 +41,7 @@ mod imp {
     const WM_LBUTTONDBLCLK: u32 = 0x0203;
     const WM_RBUTTONUP: u32 = 0x0205;
     const WM_APP_TRAY: u32 = 0x8001;
+    const WM_APP_HOTKEY: u32 = 0x8002;
 
     const NIM_ADD: u32 = 0;
     const NIM_DELETE: u32 = 2;
@@ -45,9 +50,10 @@ mod imp {
     const NIF_TIP: u32 = 4;
 
     const MOD_CONTROL: u32 = 0x0002;
-    const MOD_SHIFT: u32 = 0x0004;
+    const MOD_ALT: u32 = 0x0001;
     const MOD_NOREPEAT: u32 = 0x4000;
     const HOTKEY_ID: i32 = 1;
+    const HOTKEY_VK: u32 = 'R' as u32;
 
     const MF_STRING: u32 = 0;
     const MF_SEPARATOR: u32 = 0x0800;
@@ -404,6 +410,26 @@ mod imp {
                 emit(TrayAction::Toggle);
                 0
             }
+            WM_APP_HOTKEY => {
+                let enable = wparam != 0;
+                let ok = unsafe {
+                    UnregisterHotKey(hwnd, HOTKEY_ID);
+                    if enable {
+                        RegisterHotKey(
+                            hwnd,
+                            HOTKEY_ID,
+                            MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                            HOTKEY_VK,
+                        ) != 0
+                    } else {
+                        true
+                    }
+                };
+                if enable && !ok {
+                    emit(TrayAction::HotkeyFailed);
+                }
+                0
+            }
             WM_CLOSE => {
                 unsafe { DestroyWindow(hwnd) };
                 0
@@ -515,12 +541,6 @@ mod imp {
             }
             let nid = notify_data(hwnd, icon);
             let _ = Shell_NotifyIconW(NIM_ADD, &nid);
-            RegisterHotKey(
-                hwnd,
-                HOTKEY_ID,
-                MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
-                'R' as u32,
-            );
             hwnd_slot.store(hwnd as isize, Ordering::SeqCst);
             let _ = ready.send(true);
             if cancelled.load(Ordering::SeqCst) {
@@ -589,6 +609,15 @@ mod imp {
         pub fn try_recv(&self) -> Option<TrayAction> {
             self.events.try_recv().ok()
         }
+
+        pub fn set_hotkey(&self, enabled: bool) {
+            let hwnd = self.hwnd.load(Ordering::Relaxed);
+            if hwnd != 0 {
+                unsafe {
+                    PostMessageW(hwnd as Hwnd, WM_APP_HOTKEY, usize::from(enabled), 0);
+                }
+            }
+        }
     }
 
     impl Drop for Tray {
@@ -622,6 +651,7 @@ mod imp {
         pub fn try_recv(&self) -> Option<TrayAction> {
             None
         }
+        pub fn set_hotkey(&self, _enabled: bool) {}
     }
 }
 

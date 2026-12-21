@@ -72,7 +72,8 @@ pub fn serialize(app: &Rstar) -> String {
          memory_limit={}\n\
          autostart={}\n\
          start_minimized={}\n\
-         close_to_tray={}\n",
+         close_to_tray={}\n\
+         global_hotkey={}\n",
         s.ui_font.trim(),
         s.ui_font_size,
         s.compact,
@@ -84,7 +85,8 @@ pub fn serialize(app: &Rstar) -> String {
         s.memory_limit,
         s.autostart,
         s.start_minimized,
-        s.close_to_tray
+        s.close_to_tray,
+        s.global_hotkey
     )
 }
 
@@ -179,6 +181,11 @@ pub fn apply(app: &mut Rstar, text: &str) {
                     app.settings.close_to_tray = v;
                 }
             }
+            "global_hotkey" => {
+                if let Some(v) = parse_bool(value) {
+                    app.settings.global_hotkey = v;
+                }
+            }
             _ => {}
         }
     }
@@ -214,6 +221,7 @@ mod tests {
         source.settings.compact = true;
         source.settings.memory_limit = 96;
         source.settings.autostart = true;
+        source.settings.global_hotkey = true;
         source.core.status.mixed_port = 7899;
         source.core.status.tun = true;
         source.core.status.allow_lan = true;
@@ -238,6 +246,7 @@ mod tests {
         assert!(target.settings.compact);
         assert_eq!(target.settings.memory_limit, 96);
         assert!(target.settings.autostart);
+        assert!(target.settings.global_hotkey);
         assert_eq!(target.core.status.mixed_port, 7899);
         assert!(target.core.status.tun);
         assert!(target.core.status.allow_lan);
