@@ -1,0 +1,385 @@
+use std::time::{Duration, Instant};
+
+use cpui::{App, Appearance, Color, IconName, Sort, Style, Theme, Ui};
+
+use crate::mock::{Demo, DemoEvent, LogLevel, Net};
+use crate::pages;
+use crate::theme;
+use crate::widgets;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Dashboard,
+    Proxies,
+    Profiles,
+    Connections,
+    Rules,
+    Logs,
+    Settings,
+}
+
+impl Page {
+    pub fn icon(self) -> IconName {
+        match self {
+            Page::Dashboard => IconName::Home,
+            Page::Proxies => IconName::Globe,
+            Page::Profiles => IconName::FileConfig,
+            Page::Connections => IconName::ArrowLeftRight,
+            Page::Rules => IconName::ListOrdered,
+            Page::Logs => IconName::Terminal,
+            Page::Settings => IconName::Settings,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum NetFilter {
+    #[default]
+    All,
+    Tcp,
+    Udp,
+}
+
+impl NetFilter {
+    pub fn accepts(self, net: Net) -> bool {
+        match self {
+            NetFilter::All => true,
+            NetFilter::Tcp => net == Net::Tcp,
+            NetFilter::Udp => net == Net::Udp,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum LevelFilter {
+    #[default]
+    All,
+    Debug,
+    Info,
+    Warning,
+    Error,
+}
+
+impl LevelFilter {
+    pub fn accepts(self, level: LogLevel) -> bool {
+        match self {
+            LevelFilter::All => true,
+            LevelFilter::Debug => level == LogLevel::Debug,
+            LevelFilter::Info => level == LogLevel::Info,
+            LevelFilter::Warning => level == LogLevel::Warning,
+            LevelFilter::Error => level == LogLevel::Error,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct ProxyUi {
+    pub query: String,
+}
+
+#[derive(Default)]
+pub struct ProfileUi {
+    pub import_name: String,
+    pub import_url: String,
+    pub import_tried: bool,
+    pub deleting: Option<u64>,
+}
+
+#[derive(Default)]
+pub struct ConnUi {
+    pub query: String,
+    pub net: NetFilter,
+    pub selected: Option<usize>,
+    pub detail: Option<u64>,
+}
+
+pub struct RuleUi {
+    pub query: String,
+    pub sort: Option<Sort>,
+    pub selected: Option<usize>,
+}
+
+impl Default for RuleUi {
+    fn default() -> Self {
+        RuleUi {
+            query: String::new(),
+            sort: None,
+            selected: None,
+        }
+    }
+}
+
+pub struct LogUi {
+    pub query: String,
+    pub level: LevelFilter,
+    pub follow: bool,
+}
+
+impl Default for LogUi {
+    fn default() -> Self {
+        LogUi {
+            query: String::new(),
+            level: LevelFilter::All,
+            follow: true,
+        }
+    }
+}
+
+pub struct Settings {
+    pub watchdog: bool,
+    pub memory_limit: u32,
+    pub autostart: bool,
+    pub start_minimized: bool,
+    pub close_to_tray: bool,
+    pub compact: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            watchdog: true,
+            memory_limit: 48,
+            autostart: false,
+            start_minimized: false,
+            close_to_tray: true,
+            compact: false,
+        }
+    }
+}
+
+pub struct Rstar {
+    pub page: Page,
+    pub demo: Demo,
+    pub settings: Settings,
+    pub appearance: Appearance,
+    pub accent: usize,
+    pub proxy_ui: ProxyUi,
+    pub profile_ui: ProfileUi,
+    pub conn_ui: ConnUi,
+    pub rule_ui: RuleUi,
+    pub log_ui: LogUi,
+    last_tick: Instant,
+    repaint_at: Option<Instant>,
+}
+
+impl Rstar {
+    pub fn new() -> Rstar {
+        Rstar {
+            page: Page::Dashboard,
+            demo: Demo::new(),
+            settings: Settings::default(),
+            appearance: Appearance::System,
+            accent: theme::DEFAULT_ACCENT,
+            proxy_ui: ProxyUi::default(),
+            profile_ui: ProfileUi::default(),
+            conn_ui: ConnUi::default(),
+            rule_ui: RuleUi::default(),
+            log_ui: LogUi::default(),
+            last_tick: Instant::now(),
+            repaint_at: None,
+        }
+    }
+
+    pub fn themes(&self) -> (Theme, Theme) {
+        theme::themes(self.accent, self.settings.compact)
+    }
+
+    fn title_bar(&mut self, ui: &mut Ui<'_>, bg: Color, chrome_theme: Theme) {
+        ui.with_theme(chrome_theme, |ui| {
+            let focused = ui.window_focused();
+            let maximized = ui.window_maximized();
+            ui.row()
+                .w_fill()
+                .h(40.0)
+                .bg(bg)
+                .items_center()
+                .drag_window()
+                .children(|ui| {
+                    ui.row()
+                        .pl(14.0)
+                        .gap(8.0)
+                        .items_center()
+                        .children(|ui| {
+                            ui.add(widgets::BrandMark { size: 18.0 });
+                            let t = ui.theme();
+                            ui.text("Rstar")
+                                .font_semibold()
+                                .text_size(13.5)
+                                .text_color(if focused {
+                                    t.foreground
+                                } else {
+                                    t.muted_foreground
+                                });
+                        });
+                    ui.spacer();
+                    let mut action = None;
+                    if ui
+                        .add(widgets::CaptionButton::new(
+                            widgets::Caption::Minimize,
+                            maximized,
+                            focused,
+                        ))
+                        .clicked()
+                    {
+                        action = Some(0u8);
+                    }
+                    if ui
+                        .add(widgets::CaptionButton::new(
+                            widgets::Caption::Maximize,
+                            maximized,
+                            focused,
+                        ))
+                        .maximize_button()
+                        .clicked()
+                    {
+                        action = Some(1);
+                    }
+                    if ui
+                        .add(widgets::CaptionButton::new(
+                            widgets::Caption::Close,
+                            maximized,
+                            focused,
+                        ))
+                        .clicked()
+                    {
+                        action = Some(2);
+                    }
+                    match action {
+                        Some(0) => ui.minimize_window(),
+                        Some(1) => ui.set_window_maximized(!maximized),
+                        Some(2) => ui.request_close(),
+                        _ => {}
+                    }
+                });
+        });
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui<'_>, bg: Color, chrome_theme: Theme) {
+        let conn_count = self.demo.connections.len();
+        ui.with_theme(chrome_theme, |ui| {
+            ui.column()
+                .w(212.0)
+                .h_fill()
+                .bg(bg)
+                .p(10.0)
+                .gap(2.0)
+                .children(|ui| {
+                    ui.sidebar_label("概览");
+                    ui.sidebar_item(&mut self.page, Page::Dashboard, "仪表盘")
+                        .icon(Page::Dashboard.icon());
+                    ui.sidebar_item(&mut self.page, Page::Proxies, "代理")
+                        .icon(Page::Proxies.icon());
+                    ui.sidebar_item(&mut self.page, Page::Profiles, "订阅")
+                        .icon(Page::Profiles.icon());
+
+                    ui.sidebar_label("流量与规则");
+                    if conn_count > 0 {
+                        ui.sidebar_item(&mut self.page, Page::Connections, "连接")
+                            .icon(Page::Connections.icon())
+                            .badge(conn_count);
+                    } else {
+                        ui.sidebar_item(&mut self.page, Page::Connections, "连接")
+                            .icon(Page::Connections.icon());
+                    }
+                    ui.sidebar_item(&mut self.page, Page::Rules, "规则")
+                        .icon(Page::Rules.icon());
+                    ui.sidebar_item(&mut self.page, Page::Logs, "日志")
+                        .icon(Page::Logs.icon());
+
+                    ui.sidebar_label("其他");
+                    ui.sidebar_item(&mut self.page, Page::Settings, "设置")
+                        .icon(Page::Settings.icon());
+                    ui.spacer();
+                    self.sidebar_footer(ui);
+                });
+        });
+    }
+
+    fn sidebar_footer(&mut self, ui: &mut Ui<'_>) {
+        let t = ui.theme();
+        let running = self.demo.core.running;
+        let status_color = if running { t.success } else { t.muted_foreground };
+        let memory = self.demo.memory_mb;
+        let mode = self.demo.core.mode;
+        let version = self.demo.core.version;
+        ui.column().w_fill().gap(6.0).children(|ui| {
+            ui.separator();
+            ui.column().w_fill().px(8.0).pt(2.0).gap(4.0).children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .gap(8.0)
+                    .children(|ui| {
+                        widgets::status_dot(ui, status_color, 7.0);
+                        ui.text(if running { "内核运行中" } else { "内核已停止" })
+                            .text_sm()
+                            .font_medium();
+                        ui.spacer();
+                        ui.text(format!("{memory:.1} MB"))
+                            .text_sm()
+                            .muted()
+                            .tabular_nums(true);
+                    });
+                ui.text(format!("Concord {version} · {}模式", mode.label()))
+                    .text_sm()
+                    .muted();
+            });
+        });
+    }
+}
+
+impl App for Rstar {
+    fn ui(&mut self, ui: &mut Ui<'_>) {
+        let now = Instant::now();
+        if now.duration_since(self.last_tick) >= Duration::from_millis(750) {
+            self.last_tick = now;
+            for event in self.demo.tick(now) {
+                match event {
+                    DemoEvent::TestDone(name) => {
+                        ui.toast(format!("「{name}」测速完成"));
+                    }
+                    DemoEvent::ProfileUpdated(name) => {
+                        ui.toast(format!("订阅「{name}」已更新")).success();
+                    }
+                }
+            }
+        }
+
+        if self.demo.core.running {
+            let busy = self.demo.busy(now);
+            let delay = Duration::from_millis(if busy { 110 } else { 700 });
+            let target = now + delay;
+            if self
+                .repaint_at
+                .is_none_or(|at| at <= now || at > target + Duration::from_millis(80))
+            {
+                ui.request_repaint_after(delay);
+                self.repaint_at = Some(target);
+            }
+        }
+
+        let t = ui.theme();
+        let chrome = widgets::sidebar_bg(&t);
+        let chrome_theme = theme::chrome_theme(t);
+        ui.column().fill().bg(t.background).children(|ui| {
+            self.title_bar(ui, chrome, chrome_theme);
+            ui.container(Style::row().w_fill().h(1.0).bg(t.border));
+            ui.row().fill().children(|ui| {
+                self.sidebar(ui, chrome, chrome_theme);
+                ui.container(Style::column().w(1).h_fill().bg(t.border));
+                ui.container(Style::column().fill()).children(|ui| match self.page {
+                    Page::Dashboard => pages::dashboard::show(self, ui),
+                    Page::Proxies => pages::proxies::show(self, ui),
+                    Page::Profiles => pages::profiles::show(self, ui),
+                    Page::Connections => pages::connections::show(self, ui),
+                    Page::Rules => pages::rules::show(self, ui),
+                    Page::Logs => pages::logs::show(self, ui),
+                    Page::Settings => pages::settings::show(self, ui),
+                });
+            });
+        });
+
+        pages::profiles::dialogs(self, ui);
+        pages::connections::dialogs(self, ui);
+    }
+}
