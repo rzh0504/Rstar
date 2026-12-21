@@ -113,24 +113,13 @@ pub struct ConnUi {
     pub detail: Option<String>,
 }
 
+#[derive(Default)]
 pub struct RuleUi {
     pub query: String,
     pub sort: Option<Sort>,
     pub selected: Option<usize>,
     pub cache_key: Option<(u64, String, Option<Sort>)>,
     pub shown: Vec<usize>,
-}
-
-impl Default for RuleUi {
-    fn default() -> Self {
-        RuleUi {
-            query: String::new(),
-            sort: None,
-            selected: None,
-            cache_key: None,
-            shown: Vec::new(),
-        }
-    }
 }
 
 pub struct LogUi {
