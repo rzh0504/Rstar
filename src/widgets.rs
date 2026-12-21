@@ -35,8 +35,8 @@ pub fn delay_color(t: &Theme, delay: Delay) -> Color {
     match delay {
         Delay::Untested => t.muted_foreground,
         Delay::Timeout => t.danger,
-        Delay::Ms(d) if d <= 120 => t.success,
-        Delay::Ms(d) if d <= 250 => t.warning,
+        Delay::Ms(d) if d < 250 => t.success,
+        Delay::Ms(d) if d < 500 => t.warning,
         Delay::Ms(_) => t.danger,
     }
 }
