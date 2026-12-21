@@ -106,7 +106,11 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             TableColumn::new("").w(34.0),
         ];
 
-        let mut selected = app.conn_ui.selected;
+        let mut selected = app.conn_ui.selected.as_ref().and_then(|id| {
+            shown
+                .iter()
+                .position(|&idx| app.core.connections[idx].id == *id)
+        });
         let mut close_id: Option<String> = None;
         let mut open_detail: Option<String> = None;
         let response = ui
@@ -145,10 +149,14 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         {
             open_detail = Some(app.core.connections[idx].id.clone());
         }
-        app.conn_ui.selected = selected;
+        app.conn_ui.selected = selected
+            .and_then(|row| shown.get(row))
+            .map(|&idx| app.core.connections[idx].id.clone());
         if let Some(id) = close_id {
             app.core.close_connection(&id);
-            app.conn_ui.selected = None;
+            if app.conn_ui.selected.as_deref() == Some(id.as_str()) {
+                app.conn_ui.selected = None;
+            }
             ui.toast("已关闭连接");
         }
         if let Some(id) = open_detail {

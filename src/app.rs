@@ -109,7 +109,7 @@ pub struct ProfileUi {
 pub struct ConnUi {
     pub query: String,
     pub net: NetFilter,
-    pub selected: Option<usize>,
+    pub selected: Option<String>,
     pub detail: Option<String>,
 }
 
