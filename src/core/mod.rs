@@ -186,6 +186,7 @@ pub struct Core {
     pub profiles: Vec<Profile>,
     pub connections: Vec<Connection>,
     pub rules: Vec<RuleEntry>,
+    pub rules_version: u64,
     pub logs: Vec<LogLine>,
     pub down_hist: Vec<f32>,
     pub up_hist: Vec<f32>,
@@ -217,6 +218,7 @@ impl Core {
             profiles: Vec::new(),
             connections: Vec::new(),
             rules: Vec::new(),
+            rules_version: 0,
             logs: Vec::new(),
             down_hist: vec![0.0; HISTORY],
             up_hist: vec![0.0; HISTORY],
@@ -409,7 +411,12 @@ impl Core {
                         profiles_dirty = true;
                     }
                 }
-                Event::Rules(rules) => self.rules = rules,
+                Event::Rules(rules) => {
+                    if self.rules != rules {
+                        self.rules = rules;
+                        self.rules_version = self.rules_version.wrapping_add(1);
+                    }
+                }
                 Event::Connections {
                     items,
                     memory_bytes,

@@ -210,6 +210,7 @@ impl Connection {
     }
 }
 
+#[derive(PartialEq, Eq)]
 pub struct RuleEntry {
     pub kind: String,
     pub payload: String,

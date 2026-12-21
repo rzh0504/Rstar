@@ -32,34 +32,39 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         });
 
         let query = app.rule_ui.query.trim().to_lowercase();
-        let mut shown: Vec<usize> = (0..app.core.rules.len())
-            .filter(|&i| {
-                if query.is_empty() {
-                    return true;
-                }
-                let rule = &app.core.rules[i];
-                rule.kind.to_lowercase().contains(&query)
-                    || rule.payload.to_lowercase().contains(&query)
-                    || rule.target.to_lowercase().contains(&query)
-            })
-            .collect();
-        if let Some(sort) = app.rule_ui.sort {
-            shown.sort_by(|&a, &b| {
-                let (ra, rb) = (&app.core.rules[a], &app.core.rules[b]);
-                let ord = match sort.column {
-                    1 => ra.kind.cmp(&rb.kind),
-                    3 => ra.target.cmp(&rb.target),
-                    _ => ra.hits.cmp(&rb.hits),
-                };
-                if sort.direction == SortDirection::Descending {
-                    ord.reverse()
-                } else {
-                    ord
-                }
-            });
+        let key = (app.core.rules_version, query, app.rule_ui.sort);
+        if app.rule_ui.cache_key.as_ref() != Some(&key) {
+            let mut shown: Vec<usize> = (0..app.core.rules.len())
+                .filter(|&i| {
+                    if key.1.is_empty() {
+                        return true;
+                    }
+                    let rule = &app.core.rules[i];
+                    rule.kind.to_lowercase().contains(&key.1)
+                        || rule.payload.to_lowercase().contains(&key.1)
+                        || rule.target.to_lowercase().contains(&key.1)
+                })
+                .collect();
+            if let Some(sort) = key.2 {
+                shown.sort_by(|&a, &b| {
+                    let (ra, rb) = (&app.core.rules[a], &app.core.rules[b]);
+                    let ord = match sort.column {
+                        1 => ra.kind.cmp(&rb.kind),
+                        3 => ra.target.cmp(&rb.target),
+                        _ => ra.hits.cmp(&rb.hits),
+                    };
+                    if sort.direction == SortDirection::Descending {
+                        ord.reverse()
+                    } else {
+                        ord
+                    }
+                });
+            }
+            app.rule_ui.shown = shown;
+            app.rule_ui.cache_key = Some(key);
         }
 
-        if shown.is_empty() {
+        if app.rule_ui.shown.is_empty() {
             if app.core.rules.is_empty() {
                 ui.empty("暂无规则")
                     .icon(IconName::ListOrdered)
@@ -82,6 +87,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
 
         let t = ui.theme();
         let mut selected = app.rule_ui.selected;
+        let shown = std::mem::take(&mut app.rule_ui.shown);
         let response = ui
             .table(&columns, shown.len())
             .h_fill()
@@ -113,5 +119,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 }
             });
         app.rule_ui.selected = if response.sort_changed() { None } else { selected };
+        app.rule_ui.shown = shown;
     });
 }

@@ -117,6 +117,8 @@ pub struct RuleUi {
     pub query: String,
     pub sort: Option<Sort>,
     pub selected: Option<usize>,
+    pub cache_key: Option<(u64, String, Option<Sort>)>,
+    pub shown: Vec<usize>,
 }
 
 impl Default for RuleUi {
@@ -125,6 +127,8 @@ impl Default for RuleUi {
             query: String::new(),
             sort: None,
             selected: None,
+            cache_key: None,
+            shown: Vec::new(),
         }
     }
 }
