@@ -1,6 +1,6 @@
 use cpui::{IconName, Ui};
 
-use crate::app::Rstar;
+use crate::app::{EditorKind, ProfileEditState, Rstar};
 use crate::model::{fmt_ago, fmt_bytes, fmt_interval};
 use crate::widgets;
 
@@ -9,6 +9,9 @@ enum ProfileAction {
     Update(u64),
     Delete(u64),
     Copy(String),
+    EditInfo(u64),
+    EditOverride(u64),
+    EditScript(u64),
 }
 
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
@@ -87,6 +90,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         if active {
                                             ui.badge("使用中").primary();
                                         }
+                                        if profile.has_override {
+                                            ui.badge("覆写");
+                                        }
+                                        if profile.has_script {
+                                            ui.badge("脚本");
+                                        }
                                     });
                                     let url_text = if profile.url.is_empty() {
                                         "本地配置 · 无订阅链接"
@@ -124,6 +133,28 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                     .tooltip("更多操作")
                                     .response();
                                 ui.dropdown_menu(&more).children(|ui| {
+                                    if ui
+                                        .menu_item("编辑信息")
+                                        .icon(IconName::Edit)
+                                        .clicked()
+                                    {
+                                        action = Some(ProfileAction::EditInfo(profile.id));
+                                    }
+                                    if ui
+                                        .menu_item("覆写配置")
+                                        .icon(IconName::Brackets)
+                                        .clicked()
+                                    {
+                                        action = Some(ProfileAction::EditOverride(profile.id));
+                                    }
+                                    if ui
+                                        .menu_item("扩展脚本")
+                                        .icon(IconName::Code)
+                                        .clicked()
+                                    {
+                                        action = Some(ProfileAction::EditScript(profile.id));
+                                    }
+                                    ui.menu_separator();
                                     if !profile.url.is_empty() {
                                         if ui
                                             .menu_item("复制链接")
@@ -218,6 +249,25 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             ui.copy_text(url);
             app.notify_success("已复制订阅链接");
         }
+        ProfileAction::EditInfo(id) => {
+            if let Some(profile) = app.core.profiles.iter().find(|p| p.id == id) {
+                app.profile_ui.edit = Some(ProfileEditState {
+                    id,
+                    name: profile.name.clone(),
+                    url: profile.url.clone(),
+                    interval_hours: profile.interval_hours,
+                    tried: false,
+                    error: None,
+                });
+                ui.open_dialog("edit_profile");
+            }
+        }
+        ProfileAction::EditOverride(id) => {
+            app.open_editor(id, EditorKind::Override);
+        }
+        ProfileAction::EditScript(id) => {
+            app.open_editor(id, EditorKind::Script);
+        }
     }
 }
 
@@ -282,6 +332,99 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
     if cancel {
         app.profile_ui.import_tried = false;
         ui.close_dialog("import_profile");
+    }
+
+    if let Some(mut state) = app.profile_ui.edit.take() {
+        let mut submit = false;
+        let mut cancel = false;
+        let _ = ui.dialog("edit_profile").title("编辑订阅信息").children(|ui| {
+            ui.column().w_fill().gap(12.0).children(|ui| {
+                let name_problem = state
+                    .name
+                    .trim()
+                    .is_empty()
+                    .then_some("请输入订阅名称");
+                ui.field("名称")
+                    .required()
+                    .when_some(name_problem.filter(|_| state.tried), |f, msg| {
+                        f.error(msg)
+                    })
+                    .children(|ui| {
+                        ui.text_input(&mut state.name)
+                            .placeholder("例如：个人订阅")
+                            .autofocus();
+                    });
+                let url_text = state.url.trim();
+                let url_problem =
+                    (!url_text.is_empty()
+                        && !(url_text.starts_with("http://")
+                            || url_text.starts_with("https://")))
+                    .then_some("链接需以 http:// 或 https:// 开头");
+                ui.field("订阅链接")
+                    .description("留空表示本地配置，不自动更新")
+                    .when_some(url_problem.filter(|_| state.tried), |f, msg| {
+                        f.error(msg)
+                    })
+                    .children(|ui| {
+                        ui.text_input(&mut state.url)
+                            .placeholder("https://example.com/subscribe?token=…")
+                            .mono();
+                    });
+                ui.field("更新间隔")
+                    .description("单位小时，0 表示仅手动更新")
+                    .children(|ui| {
+                        ui.row().gap(8.0).items_center().children(|ui| {
+                            ui.number_input(&mut state.interval_hours, 0u32..=8760)
+                                .w(120.0)
+                                .aria_label("更新间隔");
+                            ui.text("小时").text_sm().muted();
+                        });
+                    });
+                if let Some(error) = &state.error {
+                    let danger = ui.theme().danger;
+                    ui.text(error).text_sm().text_color(danger);
+                }
+                ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+                    if ui.button("取消").outline().clicked() {
+                        cancel = true;
+                    }
+                    if ui.button("保存").primary().clicked() {
+                        submit = true;
+                    }
+                });
+            });
+        });
+        if submit {
+            state.tried = true;
+            let name = state.name.trim().to_string();
+            let url = state.url.trim().to_string();
+            let valid = !name.is_empty()
+                && (url.is_empty()
+                    || url.starts_with("http://")
+                    || url.starts_with("https://"));
+            if valid {
+                match app
+                    .core
+                    .edit_profile_info(state.id, &name, &url, state.interval_hours)
+                {
+                    Ok(()) => {
+                        ui.close_dialog("edit_profile");
+                        app.notify_success("订阅信息已更新");
+                    }
+                    Err(e) => {
+                        state.error = Some(e);
+                        app.profile_ui.edit = Some(state);
+                    }
+                }
+            } else {
+                state.error = None;
+                app.profile_ui.edit = Some(state);
+            }
+        } else if cancel {
+            ui.close_dialog("edit_profile");
+        } else if !ui.dialog_dismissed("edit_profile") {
+            app.profile_ui.edit = Some(state);
+        }
     }
 
     if let Some(id) = app.profile_ui.deleting {

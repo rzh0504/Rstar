@@ -98,11 +98,38 @@ pub struct ProxyUi {
 }
 
 #[derive(Default)]
+pub struct ProfileEditState {
+    pub id: u64,
+    pub name: String,
+    pub url: String,
+    pub interval_hours: u32,
+    pub tried: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Default)]
 pub struct ProfileUi {
     pub import_name: String,
     pub import_url: String,
     pub import_tried: bool,
     pub deleting: Option<u64>,
+    pub edit: Option<ProfileEditState>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EditorKind {
+    Override,
+    Script,
+}
+
+pub struct EditorState {
+    pub profile_id: u64,
+    pub profile_name: String,
+    pub kind: EditorKind,
+    pub content: String,
+    pub original: String,
+    pub error: Option<String>,
+    pub confirm_discard: bool,
 }
 
 #[derive(Default)]
@@ -205,6 +232,7 @@ pub struct Rstar {
     pub dark_scheme: usize,
     pub proxy_ui: ProxyUi,
     pub profile_ui: ProfileUi,
+    pub editor: Option<EditorState>,
     pub conn_ui: ConnUi,
     pub rule_ui: RuleUi,
     pub log_ui: LogUi,
@@ -234,6 +262,7 @@ impl Rstar {
             dark_scheme: 0,
             proxy_ui: ProxyUi::default(),
             profile_ui: ProfileUi::default(),
+            editor: None,
             conn_ui: ConnUi::default(),
             rule_ui: RuleUi::default(),
             log_ui: LogUi::default(),
@@ -409,6 +438,26 @@ impl Rstar {
         self.start_core();
     }
 
+    pub fn open_editor(&mut self, id: u64, kind: EditorKind) {
+        let Some(profile) = self.core.profiles.iter().find(|p| p.id == id) else {
+            return;
+        };
+        let profile_name = profile.name.clone();
+        let content = match kind {
+            EditorKind::Override => self.core.override_text(id),
+            EditorKind::Script => self.core.script_text(id),
+        };
+        self.editor = Some(EditorState {
+            profile_id: id,
+            profile_name,
+            kind,
+            original: content.clone(),
+            content,
+            error: None,
+            confirm_discard: false,
+        });
+    }
+
     /// Applies the global hotkey switch; returns false when no tray is available.
     pub fn set_global_hotkey(&mut self, enabled: bool) -> bool {
         self.settings.global_hotkey = enabled;
@@ -521,6 +570,7 @@ impl Rstar {
         let t = ui.theme();
         let scheme = self.active_scheme(&t);
         let local = theme::sidebar_theme(scheme, t);
+        let mut requested = self.page;
         ui.with_theme(local, |ui| {
             let panel = Style::column()
                 .w(SIDEBAR_WIDTH)
@@ -534,34 +584,41 @@ impl Rstar {
                 .rounded_bl(radii[3]);
             ui.container(panel).children(|ui| {
                 ui.sidebar_label("概览");
-                ui.sidebar_item(&mut self.page, Page::Dashboard, "仪表盘")
+                ui.sidebar_item(&mut requested, Page::Dashboard, "仪表盘")
                     .icon(Page::Dashboard.icon());
-                ui.sidebar_item(&mut self.page, Page::Proxies, "代理")
+                ui.sidebar_item(&mut requested, Page::Proxies, "代理")
                     .icon(Page::Proxies.icon());
-                ui.sidebar_item(&mut self.page, Page::Profiles, "订阅")
+                ui.sidebar_item(&mut requested, Page::Profiles, "订阅")
                     .icon(Page::Profiles.icon());
 
                 ui.sidebar_label("流量与规则");
                 if conn_count > 0 {
-                    ui.sidebar_item(&mut self.page, Page::Connections, "连接")
+                    ui.sidebar_item(&mut requested, Page::Connections, "连接")
                         .icon(Page::Connections.icon())
                         .badge(conn_count);
                 } else {
-                    ui.sidebar_item(&mut self.page, Page::Connections, "连接")
+                    ui.sidebar_item(&mut requested, Page::Connections, "连接")
                         .icon(Page::Connections.icon());
                 }
-                ui.sidebar_item(&mut self.page, Page::Rules, "规则")
+                ui.sidebar_item(&mut requested, Page::Rules, "规则")
                     .icon(Page::Rules.icon());
-                ui.sidebar_item(&mut self.page, Page::Logs, "日志")
+                ui.sidebar_item(&mut requested, Page::Logs, "日志")
                     .icon(Page::Logs.icon());
 
                 ui.sidebar_label("其他");
-                ui.sidebar_item(&mut self.page, Page::Settings, "设置")
+                ui.sidebar_item(&mut requested, Page::Settings, "设置")
                     .icon(Page::Settings.icon());
                 ui.spacer();
                 self.sidebar_footer(ui);
             });
         });
+        if requested != self.page {
+            if self.editor.is_some() {
+                self.notify_warning("请先保存或取消当前编辑");
+            } else {
+                self.page = requested;
+            }
+        }
     }
 
     fn sidebar_footer(&mut self, ui: &mut Ui<'_>) {
@@ -699,20 +756,27 @@ impl App for Rstar {
                             .rounded_tr(content_radii[1])
                             .rounded_br(content_radii[2])
                             .rounded_bl(content_radii[3]);
-                        ui.container(content).children(|ui| match self.page {
-                            Page::Dashboard => pages::dashboard::show(self, ui),
-                            Page::Proxies => pages::proxies::show(self, ui),
-                            Page::Profiles => pages::profiles::show(self, ui),
-                            Page::Connections => pages::connections::show(self, ui),
-                            Page::Rules => pages::rules::show(self, ui),
-                            Page::Logs => pages::logs::show(self, ui),
-                            Page::Settings => pages::settings::show(self, ui),
+                        ui.container(content).children(|ui| {
+                            if self.editor.is_some() {
+                                pages::editor::show(self, ui);
+                            } else {
+                                match self.page {
+                                    Page::Dashboard => pages::dashboard::show(self, ui),
+                                    Page::Proxies => pages::proxies::show(self, ui),
+                                    Page::Profiles => pages::profiles::show(self, ui),
+                                    Page::Connections => pages::connections::show(self, ui),
+                                    Page::Rules => pages::rules::show(self, ui),
+                                    Page::Logs => pages::logs::show(self, ui),
+                                    Page::Settings => pages::settings::show(self, ui),
+                                }
+                            }
                         });
                     });
             });
 
         pages::profiles::dialogs(self, ui);
         pages::connections::dialogs(self, ui);
+        pages::editor::dialogs(self, ui);
 
         if self.page != self.last_page {
             self.last_page = self.page;
