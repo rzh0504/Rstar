@@ -2,10 +2,10 @@
 
 use cpui::{
     Color, ColorStop, CursorIcon, FillRule, Font, FontWeight, GradientShape, IconName, Painter,
-    Path, Rect, Response, Sizing, StrokeStyle, Style, Theme, Ui, Widget,
+    Path, Rect, Response, Sizing, Style, Theme, Ui, Widget,
 };
 
-use crate::model::{Delay, HISTORY, fmt_speed};
+use crate::model::Delay;
 
 /// Tinted, borderless block fill used for cards and groups.
 pub fn soft_bg(t: &Theme) -> Color {
@@ -384,115 +384,6 @@ impl Widget for NodeTile<'_> {
         }
         r
     }
-}
-
-fn curve_path(points: &[(f32, f32)]) -> Option<Path> {
-    if points.len() < 2 {
-        return None;
-    }
-    let mut path = Path::new();
-    path.move_to(points[0].0, points[0].1);
-    for i in 1..points.len() - 1 {
-        let (cx, cy) = points[i];
-        let (nx, ny) = points[i + 1];
-        path.quad_to(cx, cy, (cx + nx) * 0.5, (cy + ny) * 0.5);
-    }
-    let last = points[points.len() - 1];
-    path.line_to(last.0, last.1);
-    Some(path)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_series(
-    p: &mut Painter<'_>,
-    pts: &[(f32, f32)],
-    color: Color,
-    area_x: f32,
-    area_y: f32,
-    area_w: f32,
-    area_h: f32,
-    line_w: f32,
-) {
-    let Some(curve) = curve_path(pts) else {
-        return;
-    };
-    let mut area = curve.clone();
-    let first = pts[0];
-    let last = pts[pts.len() - 1];
-    area.line_to(last.0, area_y + area_h);
-    area.line_to(first.0, area_y + area_h);
-    area.close();
-    let stops = [
-        ColorStop::new(color.alpha(0.22), 0.0),
-        ColorStop::new(color.alpha(0.0), 1.0),
-    ];
-    p.fill_path_gradient(
-        &area,
-        FillRule::NonZero,
-        GradientShape::Linear(180.0),
-        &stops,
-        Rect::new(area_x, area_y, area_w, area_h),
-    );
-    p.stroke_path(&curve, StrokeStyle::new(line_w), color);
-}
-
-/// Real-time download/upload chart. Speeds are in KB/s; `accent_line` draws the download series
-/// while the upload series uses the theme's warning color.
-pub fn traffic_chart(ui: &mut Ui<'_>, down: &[f32], up: &[f32], accent_line: Color) {
-    ui.canvas(Sizing::FILL, 176.0).paint(|p| {
-        let (w, h) = p.size();
-        let t = *p.theme();
-        if w <= 1.0 || h <= 1.0 {
-            return;
-        }
-        let pad_t = 16.0;
-        let pad_b = 20.0;
-        let cw = w;
-        let ch = (h - pad_t - pad_b).max(1.0);
-
-        for i in 0..=3 {
-            let y = pad_t + ch * i as f32 / 3.0;
-            p.line((0.0, y), (cw, y), 1.0, t.border.alpha(0.75));
-        }
-
-        let max_down = down.iter().copied().fold(0.0f32, f32::max);
-        let max_up = up.iter().copied().fold(0.0f32, f32::max);
-        let top = (max_down.max(max_up) * 1.18).max(64.0);
-
-        let to_points = |samples: &[f32]| -> Vec<(f32, f32)> {
-            let n = samples.len();
-            if n < 2 {
-                return Vec::new();
-            }
-            samples
-                .iter()
-                .enumerate()
-                .map(|(i, &v)| {
-                    let x = i as f32 / (n - 1) as f32 * cw;
-                    let y = pad_t + ch * (1.0 - (v / top).clamp(0.0, 1.0));
-                    (x, y)
-                })
-                .collect()
-        };
-
-        let down_pts = to_points(down);
-        let up_pts = to_points(up);
-        draw_series(p, &down_pts, accent_line, 0.0, pad_t, cw, ch, 2.0);
-        draw_series(p, &up_pts, t.warning, 0.0, pad_t, cw, ch, 1.75);
-
-        let font = Font::ui(p.theme().text_size(11.0 * p.theme().font_size / 14.0));
-        let peak = fmt_speed(top);
-        let pw = p.measure(font, &peak);
-        p.text(font, (cw - pw, 0.0), peak, t.muted_foreground);
-        p.text(
-            font,
-            (0.0, h - 14.0),
-            format!("{HISTORY} 秒前"),
-            t.muted_foreground,
-        );
-        let now_w = p.measure(font, "现在");
-        p.text(font, (cw - now_w, h - 14.0), "现在", t.muted_foreground);
-    });
 }
 
 const TILE_W: f32 = 128.0;

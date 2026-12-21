@@ -1,7 +1,7 @@
 use cpui::{IconName, Ui};
 
 use crate::app::{Page, Rstar};
-use crate::model::{HISTORY, Mode, Net, fmt_speed, fmt_traffic};
+use crate::model::{Mode, Net, fmt_traffic};
 use crate::widgets;
 
 const MODES: [(Mode, &str); 3] = [
@@ -12,13 +12,12 @@ const MODES: [(Mode, &str); 3] = [
 
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let t = ui.theme();
-    let accent_line = app.accent_line(&t);
     let mut restart_core = false;
     ui.scroll().fill().children(|ui| {
         ui.column().w_fill().p(24.0).gap(16.0).children(|ui| {
-            widgets::page_header(ui, "仪表盘", "核心状态与实时流量概览", |ui| {
+            widgets::page_header(ui, "仪表盘", "核心状态与代理概览", |ui| {
                 let label = if app.core.status.running {
-                    format!("实时数据 · Concord {}", app.core.status.version)
+                    format!("内核已连接 · Concord {}", app.core.status.version)
                 } else {
                     "内核未连接".to_string()
                 };
@@ -114,67 +113,10 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 .gap(16.0)
                 .items_start()
                 .children(|ui| {
-                    widgets::card_flat(ui, None, |ui| {
-                        ui.row()
-                            .w_fill()
-                            .justify_between()
-                            .items_center()
-                            .children(|ui| {
-                                ui.column().gap(2.0).children(|ui| {
-                                    ui.text("实时流量").font_semibold().text_size(15.0);
-                                    ui.text(format!("最近 {HISTORY} 秒")).text_sm().muted();
-                                });
-                                ui.row().gap(16.0).items_center().children(|ui| {
-                                    ui.row().gap(6.0).items_center().children(|ui| {
-                                        widgets::status_dot(ui, accent_line, 7.0);
-                                        ui.text(format!(
-                                            "下载 {}",
-                                            fmt_speed(app.core.down_speed)
-                                        ))
-                                        .text_sm();
-                                    });
-                                    ui.row().gap(6.0).items_center().children(|ui| {
-                                        widgets::status_dot(ui, t.warning, 7.0);
-                                        ui.text(format!(
-                                            "上传 {}",
-                                            fmt_speed(app.core.up_speed)
-                                        ))
-                                        .text_sm();
-                                    });
-                                });
-                            });
-                        widgets::traffic_chart(
-                            ui,
-                            &app.core.down_hist,
-                            &app.core.up_hist,
-                            accent_line,
-                        );
-                        ui.row().w_fill().gap(16.0).items_center().children(|ui| {
-                            ui.text(format!(
-                                "今日下载 {}",
-                                fmt_traffic(app.core.today_down_mb)
-                            ))
-                            .text_sm()
-                            .muted();
-                            ui.text(format!(
-                                "今日上传 {}",
-                                fmt_traffic(app.core.today_up_mb)
-                            ))
-                            .text_sm()
-                            .muted();
-                            ui.spacer();
-                            ui.text(if running {
-                                "每秒刷新"
-                            } else {
-                                "内核已停止"
-                            })
-                            .text_sm()
-                            .muted();
-                        });
-                    });
-
-                    ui.column().w(304.0).gap(16.0).children(|ui| {
+                    ui.column().w_fill().children(|ui| {
                         mode_card(app, ui);
+                    });
+                    ui.column().w(304.0).children(|ui| {
                         node_card(app, ui);
                     });
                 });

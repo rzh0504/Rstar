@@ -189,10 +189,6 @@ pub struct Core {
     pub rules: Vec<RuleEntry>,
     pub rules_version: u64,
     pub logs: VecDeque<LogLine>,
-    pub down_hist: Vec<f32>,
-    pub up_hist: Vec<f32>,
-    pub down_speed: f32,
-    pub up_speed: f32,
     today_day: u32,
     pub today_down_mb: f64,
     pub today_up_mb: f64,
@@ -227,10 +223,6 @@ impl Core {
             rules: Vec::new(),
             rules_version: 0,
             logs: VecDeque::new(),
-            down_hist: vec![0.0; HISTORY],
-            up_hist: vec![0.0; HISTORY],
-            down_speed: 0.0,
-            up_speed: 0.0,
             today_day,
             today_down_mb,
             today_up_mb,
@@ -253,8 +245,6 @@ impl Core {
         self.stop_runtime();
         self.testing.clear();
         self.connections.clear();
-        self.down_speed = 0.0;
-        self.up_speed = 0.0;
         for profile in &mut self.profiles {
             profile.updating = false;
         }
@@ -407,8 +397,6 @@ impl Core {
                     self.status.running = false;
                     self.testing.clear();
                     self.connections.clear();
-                    self.down_speed = 0.0;
-                    self.up_speed = 0.0;
                     if !reason.is_empty() {
                         notices.push(Notice {
                             message: reason,
@@ -447,8 +435,6 @@ impl Core {
                     }
                 }
                 Event::Traffic { up_kb, down_kb } => {
-                    self.up_speed = up_kb;
-                    self.down_speed = down_kb;
                     let day = local_day_key();
                     if day != self.today_day {
                         self.today_day = day;
@@ -459,12 +445,6 @@ impl Core {
                     self.today_up_mb += f64::from(up_kb) / 1024.0;
                     self.today_down_mb += f64::from(down_kb) / 1024.0;
                     self.traffic_dirty = true;
-                    self.down_hist.push(down_kb);
-                    self.up_hist.push(up_kb);
-                    if self.down_hist.len() > HISTORY {
-                        self.down_hist.remove(0);
-                        self.up_hist.remove(0);
-                    }
                 }
                 Event::Log(line) => {
                     self.logs.push_back(line);

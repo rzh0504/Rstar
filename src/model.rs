@@ -2,9 +2,6 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Number of samples kept for the traffic chart (one per second).
-pub const HISTORY: usize = 90;
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Rule,
@@ -421,17 +418,6 @@ pub fn fmt_bytes(n: u64) -> String {
         format!("{:.1} MB", n / (KB * KB))
     } else {
         format!("{:.2} GB", n / (KB * KB * KB))
-    }
-}
-
-/// Formats a speed given in KB/s.
-pub fn fmt_speed(kb_s: f32) -> String {
-    if kb_s >= 1024.0 {
-        format!("{:.2} MB/s", kb_s / 1024.0)
-    } else if kb_s < 1.0 {
-        "0 KB/s".into()
-    } else {
-        format!("{:.0} KB/s", kb_s)
     }
 }
 
