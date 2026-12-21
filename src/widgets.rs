@@ -7,11 +7,6 @@ use cpui::{
 
 use crate::mock::fmt_speed;
 
-/// Background of the persistent chrome (title bar and sidebar).
-pub fn sidebar_bg(t: &Theme) -> Color {
-    crate::theme::sidebar_bg(t)
-}
-
 /// A flat card: surface, hairline border, no drop shadow.
 pub trait CardExt<'a> {
     fn card_flat(&mut self) -> Container<'_, 'a>;
@@ -86,38 +81,6 @@ pub fn setting_row(
             });
             ui.row().gap(8).items_center().children(control);
         });
-}
-
-const SWATCH: f32 = 26.0;
-
-/// A round color button that grows on hover and is ringed when selected.
-pub struct Swatch {
-    pub color: Color,
-    pub selected: bool,
-}
-
-impl Widget for Swatch {
-    fn show(self, ui: &mut Ui<'_>) -> Response {
-        let response = ui.canvas(SWATCH, SWATCH).paint(|p| {
-            let state = p.response();
-            let inset = match (state.pressed(), state.hovered()) {
-                (true, _) => 5.5,
-                (false, true) => 3.0,
-                (false, false) => 4.5,
-            };
-            let side = SWATCH - 2.0 * inset;
-            p.rounded(Rect::new(inset, inset, side, side), side / 2.0, self.color);
-            if self.selected {
-                let ring = p.theme().foreground;
-                let center = (SWATCH / 2.0, SWATCH / 2.0);
-                p.circle(center, SWATCH / 2.0 - 0.75, 1.5, ring);
-            }
-        });
-        if response.hovered() {
-            ui.set_cursor(CursorIcon::Pointer);
-        }
-        response
-    }
 }
 
 fn star_path(cx: f32, cy: f32, r: f32) -> Path {
@@ -199,9 +162,9 @@ impl Widget for CaptionButton {
                 let bg = if close {
                     if pressed { Color::hex(0xa0231a) } else { Color::hex(0xc42b1c) }
                 } else if pressed {
-                    t.border
+                    t.foreground.alpha(if t.is_dark() { 0.16 } else { 0.12 })
                 } else {
-                    t.muted
+                    t.foreground.alpha(if t.is_dark() { 0.10 } else { 0.08 })
                 };
                 p.rounded(rect, 6.0, bg);
             }
@@ -388,8 +351,9 @@ fn draw_series(
     p.stroke_path(&curve, StrokeStyle::new(line_w), color);
 }
 
-/// Real-time download/upload chart. Speeds are in KB/s.
-pub fn traffic_chart(ui: &mut Ui<'_>, down: &[f32], up: &[f32]) {
+/// Real-time download/upload chart. Speeds are in KB/s; `accent_line` draws the download series
+/// while the upload series uses the theme's warning color.
+pub fn traffic_chart(ui: &mut Ui<'_>, down: &[f32], up: &[f32], accent_line: Color) {
     ui.canvas(Sizing::FILL, 176.0).paint(|p| {
         let (w, h) = p.size();
         let t = *p.theme();
@@ -428,8 +392,8 @@ pub fn traffic_chart(ui: &mut Ui<'_>, down: &[f32], up: &[f32]) {
 
         let down_pts = to_points(down);
         let up_pts = to_points(up);
-        draw_series(p, &down_pts, t.accent, 0.0, pad_t, cw, ch, 2.0);
-        draw_series(p, &up_pts, t.success, 0.0, pad_t, cw, ch, 1.75);
+        draw_series(p, &down_pts, accent_line, 0.0, pad_t, cw, ch, 2.0);
+        draw_series(p, &up_pts, t.warning, 0.0, pad_t, cw, ch, 1.75);
 
         let font = Font::ui(p.theme().text_size(11.0));
         let peak = fmt_speed(top);
@@ -439,4 +403,136 @@ pub fn traffic_chart(ui: &mut Ui<'_>, down: &[f32], up: &[f32]) {
         let now_w = p.measure(font, "现在");
         p.text(font, (cw - now_w, h - 14.0), "现在", t.muted_foreground);
     });
+}
+
+const TILE_W: f32 = 128.0;
+const TILE_H: f32 = 96.0;
+
+/// A color scheme tile: a miniature Rstar window drawn in the scheme's own palette, name below.
+pub struct SchemeTile {
+    pub scheme: &'static crate::theme::Scheme,
+    pub selected: bool,
+    /// Accent line color of the scheme currently in effect, for the selection ring.
+    pub accent: Color,
+}
+
+impl Widget for SchemeTile {
+    fn show(self, ui: &mut Ui<'_>) -> Response {
+        let s = self.scheme;
+        let r = ui.canvas(TILE_W, TILE_H).paint(|p| {
+            let resp = p.response();
+            let t = *p.theme();
+            let hovered = resp.hovered();
+            let thumb = Rect::new(4.0, 4.0, TILE_W - 8.0, 64.0);
+            let radius = 7.0;
+
+            if self.selected || hovered {
+                let ring = if self.selected {
+                    self.accent
+                } else {
+                    t.foreground.alpha(0.28)
+                };
+                p.rounded(thumb.inset(-3.0, -3.0), radius + 3.0, ring);
+                p.rounded(thumb.inset(-1.0, -1.0), radius + 1.0, t.background);
+            }
+
+            let frame = Color::hex(s.frame);
+            let card = Color::hex(s.card);
+            let text = Color::hex(s.text);
+            let muted = Color::hex(s.text_muted);
+            let accent = Color::hex(s.accent_line);
+            let warning = Color::hex(s.warning);
+            let ink = if s.dark { Color::hex(0xffffff) } else { Color::hex(0x000000) };
+            let selected_row = card.mix(Color::hex(s.accent), if s.dark { 0.34 } else { 0.16 });
+
+            p.rounded(
+                Rect::new(thumb.x - 0.5, thumb.y - 0.5, thumb.w + 1.0, thumb.h + 1.0),
+                radius + 0.5,
+                ink.mix(frame, 0.12),
+            );
+            p.rounded(thumb, radius, frame);
+
+            let (x, y, w, h) = (thumb.x, thumb.y, thumb.w, thumb.h);
+            for i in 0..3 {
+                let d = 2.2;
+                p.rounded(
+                    Rect::new(x + 6.0 + i as f32 * 4.2, y + 5.0, d, d),
+                    d / 2.0,
+                    ink.alpha(0.35),
+                );
+            }
+
+            let side = Rect::new(x + 5.0, y + 13.0, 28.0, h - 18.0);
+            p.rounded(side, 3.0, card);
+            let row = |p: &mut Painter<'_>, ry: f32, rw: f32, c: Color| {
+                p.rounded(Rect::new(side.x + 4.0, ry, rw, 2.4), 1.2, c);
+            };
+            row(p, side.y + 5.0, 16.0, muted.alpha(0.75));
+            row(p, side.y + 11.0, 12.0, muted.alpha(0.75));
+            p.rounded(
+                Rect::new(side.x + 2.5, side.y + 16.5, side.w - 5.0, 7.0),
+                2.0,
+                selected_row,
+            );
+            row(p, side.y + 19.5, 15.0, text.alpha(0.9));
+            row(p, side.y + 28.0, 17.0, muted.alpha(0.6));
+            row(p, side.y + 34.0, 11.0, muted.alpha(0.6));
+
+            let main = Rect::new(
+                side.right() + 4.0,
+                y + 13.0,
+                x + w - 5.0 - (side.right() + 4.0),
+                h - 18.0,
+            );
+            p.rounded(main, 3.0, card);
+            let chart_x = main.x + 4.0;
+            let chart_w = (main.w - 8.0).max(1.0);
+            p.rounded(Rect::new(chart_x, main.y + 4.5, 16.0, 2.4), 1.2, accent);
+            p.rounded(
+                Rect::new(chart_x + chart_w - 12.0, main.y + 4.5, 12.0, 2.4),
+                1.2,
+                muted.alpha(0.5),
+            );
+
+            let base_y = main.y + main.h - 8.5;
+            let pts_a: [(f32, f32); 6] = [
+                (chart_x, base_y - 3.0),
+                (chart_x + chart_w * 0.2, base_y - 7.0),
+                (chart_x + chart_w * 0.4, base_y - 4.0),
+                (chart_x + chart_w * 0.6, base_y - 10.0),
+                (chart_x + chart_w * 0.8, base_y - 6.0),
+                (chart_x + chart_w, base_y - 12.0),
+            ];
+            for pair in pts_a.windows(2) {
+                p.line(pair[0], pair[1], 1.6, accent);
+            }
+            let pts_b: [(f32, f32); 5] = [
+                (chart_x, base_y + 3.0),
+                (chart_x + chart_w * 0.25, base_y + 1.5),
+                (chart_x + chart_w * 0.5, base_y + 4.0),
+                (chart_x + chart_w * 0.75, base_y + 2.0),
+                (chart_x + chart_w, base_y + 5.0),
+            ];
+            for pair in pts_b.windows(2) {
+                p.line(pair[0], pair[1], 1.3, warning.alpha(0.85));
+            }
+
+            let font = Font::ui(p.theme().text_size(12.0)).weight(if self.selected {
+                FontWeight(560)
+            } else {
+                FontWeight(450)
+            });
+            let tw = p.measure(font, s.name);
+            let color = if self.selected {
+                t.foreground
+            } else {
+                t.muted_foreground
+            };
+            p.text(font, ((TILE_W - tw) / 2.0, thumb.y + thumb.h + 6.0), s.name, color);
+        });
+        if r.hovered() {
+            ui.set_cursor(CursorIcon::Pointer);
+        }
+        r
+    }
 }

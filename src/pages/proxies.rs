@@ -19,6 +19,8 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let now = Instant::now();
     let any_testing = app.demo.any_testing(now);
     let query = app.proxy_ui.query.trim().to_lowercase();
+    let t = ui.theme();
+    let accent_line = app.accent_line(&t);
     let mut test_group: Option<usize> = None;
     let mut picked: Option<(usize, usize)> = None;
     let mut test_all = false;
@@ -48,7 +50,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 .clearable()
                 .w(320.0);
 
-            let t = ui.theme();
             let mut shown_any = false;
             for (gi, group) in app.demo.groups.iter().enumerate() {
                 let group_matches =
@@ -93,7 +94,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             .children(|ui| {
                                 ui.icon(group_icon(group.kind))
                                     .size(16.0)
-                                    .text_color(t.accent);
+                                    .text_color(accent_line);
                                 ui.text(&group.name).font_semibold().text_size(15.0);
                                 ui.badge(group.kind.label());
                                 ui.spacer();

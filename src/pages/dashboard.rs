@@ -12,6 +12,7 @@ const MODES: [(Mode, &str); 3] = [
 
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let t = ui.theme();
+    let accent_line = app.accent_line(&t);
     ui.scroll().fill().children(|ui| {
         ui.column().w_fill().p(24.0).gap(16.0).children(|ui| {
             widgets::page_header(ui, "仪表盘", "核心状态与实时流量概览", |ui| {
@@ -101,7 +102,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 });
                                 ui.row().gap(16.0).items_center().children(|ui| {
                                     ui.row().gap(6.0).items_center().children(|ui| {
-                                        widgets::status_dot(ui, t.accent, 7.0);
+                                        widgets::status_dot(ui, accent_line, 7.0);
                                         ui.text(format!(
                                             "下载 {}",
                                             fmt_speed(app.demo.down_speed)
@@ -109,7 +110,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         .text_sm();
                                     });
                                     ui.row().gap(6.0).items_center().children(|ui| {
-                                        widgets::status_dot(ui, t.success, 7.0);
+                                        widgets::status_dot(ui, t.warning, 7.0);
                                         ui.text(format!(
                                             "上传 {}",
                                             fmt_speed(app.demo.up_speed)
@@ -122,6 +123,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             ui,
                             &app.demo.down_hist,
                             &app.demo.up_hist,
+                            accent_line,
                         );
                         ui.row().w_fill().gap(16.0).items_center().children(|ui| {
                             ui.text(format!(

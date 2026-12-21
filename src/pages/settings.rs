@@ -12,43 +12,38 @@ const APPEARANCES: [(Appearance, &str); 3] = [
 ];
 
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
+    let accent_line = {
+        let t = ui.theme();
+        app.accent_line(&t)
+    };
     ui.scroll().fill().children(|ui| {
         ui.column().w_fill().p(24.0).gap(16.0).children(|ui| {
             widgets::page_header(ui, "设置", "应用外观、代理行为与启动选项", |_ui| {});
 
             ui.card_flat().children(|ui| {
-                card_title(ui, "外观", IconName::Palette);
+                card_title(ui, accent_line, "外观", IconName::Palette);
 
-                widgets::setting_row(ui, "主题", "跟随系统，或固定为浅色 / 深色", |ui| {
-                    if ui
-                        .select(&mut app.appearance, &APPEARANCES)
-                        .w(140.0)
-                        .changed()
-                    {
-                        ui.set_appearance(app.appearance);
-                    }
-                });
-
-                widgets::setting_row(ui, "强调色", "用于按钮、选中态与图表", |ui| {
-                    let current = app.accent;
-                    let mut picked = None;
-                    for (i, (name, rgb)) in theme::ACCENTS.iter().enumerate() {
-                        let swatch = widgets::Swatch {
-                            color: Color::hex(*rgb),
-                            selected: current == i,
-                        };
-                        if ui.add(swatch).tooltip(*name).clicked() {
-                            picked = Some(i);
+                widgets::setting_row(
+                    ui,
+                    "颜色模式",
+                    "跟随系统的浅色 / 深色设置，或固定为其中一种",
+                    |ui| {
+                        let changed = ui
+                            .segmented(&mut app.appearance)
+                            .aria_label("颜色模式")
+                            .children(|group| {
+                                for (value, label) in APPEARANCES {
+                                    group.item(value, label);
+                                }
+                            });
+                        if changed {
+                            ui.set_appearance(app.appearance);
                         }
-                    }
-                    if let Some(i) = picked
-                        && i != current
-                    {
-                        app.accent = i;
-                        let (light, dark) = app.themes();
-                        ui.set_themes(light, dark);
-                    }
-                });
+                    },
+                );
+
+                scheme_section(ui, app, false, accent_line);
+                scheme_section(ui, app, true, accent_line);
 
                 if toggle_row(
                     ui,
@@ -62,7 +57,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             });
 
             ui.card_flat().children(|ui| {
-                card_title(ui, "代理", IconName::Globe);
+                card_title(ui, accent_line, "代理", IconName::Globe);
 
                 widgets::setting_row(
                     ui,
@@ -115,7 +110,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             });
 
             ui.card_flat().children(|ui| {
-                card_title(ui, "内核", IconName::Cpu);
+                card_title(ui, accent_line, "内核", IconName::Cpu);
 
                 widgets::setting_row(
                     ui,
@@ -165,7 +160,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             });
 
             ui.card_flat().children(|ui| {
-                card_title(ui, "启动与窗口", IconName::Monitor);
+                card_title(ui, accent_line, "启动与窗口", IconName::Monitor);
 
                 toggle_row(
                     ui,
@@ -197,7 +192,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             });
 
             ui.card_flat().children(|ui| {
-                card_title(ui, "关于", IconName::Info);
+                card_title(ui, accent_line, "关于", IconName::Info);
                 ui.row().gap(12.0).items_center().children(|ui| {
                     ui.add(widgets::BrandMark { size: 40.0 });
                     ui.column().gap(2.0).children(|ui| {
@@ -224,12 +219,52 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     });
 }
 
-fn card_title(ui: &mut Ui<'_>, title: &str, icon: IconName) {
-    let t = ui.theme();
+fn card_title(ui: &mut Ui<'_>, accent: Color, title: &str, icon: IconName) {
     ui.row().items_center().gap(8.0).children(|ui| {
-        ui.icon(icon).size(16.0).text_color(t.accent);
+        ui.icon(icon).size(16.0).text_color(accent);
         ui.text(title).font_semibold().text_size(15.0);
     });
+}
+
+fn scheme_section(ui: &mut Ui<'_>, app: &mut Rstar, dark: bool, accent_line: Color) {
+    let (title, list) = if dark {
+        ("深色配色", &theme::DARK_SCHEMES[..])
+    } else {
+        ("浅色配色", &theme::LIGHT_SCHEMES[..])
+    };
+    let current = if dark { app.dark_scheme } else { app.light_scheme };
+    let mut picked: Option<usize> = None;
+    ui.column().w_fill().gap(8.0).pt(2.0).children(|ui| {
+        ui.row().gap(6.0).items_center().children(|ui| {
+            ui.text(title).text_sm().muted().font_medium();
+            if let Some(scheme) = list.get(current) {
+                ui.text(format!("· {}", scheme.desc)).text_sm().muted();
+            }
+        });
+        ui.flow().w_fill().gap(10.0).children(|ui| {
+            for (i, scheme) in list.iter().enumerate() {
+                let tile = widgets::SchemeTile {
+                    scheme,
+                    selected: current == i,
+                    accent: accent_line,
+                };
+                if ui.add(tile).tooltip(scheme.desc).clicked() {
+                    picked = Some(i);
+                }
+            }
+        });
+    });
+    if let Some(i) = picked
+        && i != current
+    {
+        if dark {
+            app.dark_scheme = i;
+        } else {
+            app.light_scheme = i;
+        }
+        let (light, dark_theme) = app.themes();
+        ui.set_themes(light, dark_theme);
+    }
 }
 
 fn toggle_row(ui: &mut Ui<'_>, value: &mut bool, title: &str, description: &str) -> bool {

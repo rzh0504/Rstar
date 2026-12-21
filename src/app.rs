@@ -152,7 +152,8 @@ pub struct Rstar {
     pub demo: Demo,
     pub settings: Settings,
     pub appearance: Appearance,
-    pub accent: usize,
+    pub light_scheme: usize,
+    pub dark_scheme: usize,
     pub proxy_ui: ProxyUi,
     pub profile_ui: ProfileUi,
     pub conn_ui: ConnUi,
@@ -169,7 +170,8 @@ impl Rstar {
             demo: Demo::new(),
             settings: Settings::default(),
             appearance: Appearance::System,
-            accent: theme::DEFAULT_ACCENT,
+            light_scheme: 0,
+            dark_scheme: 0,
             proxy_ui: ProxyUi::default(),
             profile_ui: ProfileUi::default(),
             conn_ui: ConnUi::default(),
@@ -180,87 +182,111 @@ impl Rstar {
         }
     }
 
+    pub fn light_theme(&self) -> Theme {
+        let scheme = &theme::LIGHT_SCHEMES[self.light_scheme.min(theme::LIGHT_SCHEMES.len() - 1)];
+        theme::cpui_theme(scheme, self.settings.compact)
+    }
+
+    pub fn dark_theme(&self) -> Theme {
+        let scheme = &theme::DARK_SCHEMES[self.dark_scheme.min(theme::DARK_SCHEMES.len() - 1)];
+        theme::cpui_theme(scheme, self.settings.compact)
+    }
+
     pub fn themes(&self) -> (Theme, Theme) {
-        theme::themes(self.accent, self.settings.compact)
+        (self.light_theme(), self.dark_theme())
     }
 
-    fn title_bar(&mut self, ui: &mut Ui<'_>, bg: Color, chrome_theme: Theme) {
-        ui.with_theme(chrome_theme, |ui| {
-            let focused = ui.window_focused();
-            let maximized = ui.window_maximized();
-            ui.row()
-                .w_fill()
-                .h(40.0)
-                .bg(bg)
-                .items_center()
-                .drag_window()
-                .children(|ui| {
-                    ui.row()
-                        .pl(14.0)
-                        .gap(8.0)
-                        .items_center()
-                        .children(|ui| {
-                            ui.add(widgets::BrandMark { size: 18.0 });
-                            let t = ui.theme();
-                            ui.text("Rstar")
-                                .font_semibold()
-                                .text_size(13.5)
-                                .text_color(if focused {
-                                    t.foreground
-                                } else {
-                                    t.muted_foreground
-                                });
-                        });
-                    ui.spacer();
-                    let mut action = None;
-                    if ui
-                        .add(widgets::CaptionButton::new(
-                            widgets::Caption::Minimize,
-                            maximized,
-                            focused,
-                        ))
-                        .clicked()
-                    {
-                        action = Some(0u8);
-                    }
-                    if ui
-                        .add(widgets::CaptionButton::new(
-                            widgets::Caption::Maximize,
-                            maximized,
-                            focused,
-                        ))
-                        .maximize_button()
-                        .clicked()
-                    {
-                        action = Some(1);
-                    }
-                    if ui
-                        .add(widgets::CaptionButton::new(
-                            widgets::Caption::Close,
-                            maximized,
-                            focused,
-                        ))
-                        .clicked()
-                    {
-                        action = Some(2);
-                    }
-                    match action {
-                        Some(0) => ui.minimize_window(),
-                        Some(1) => ui.set_window_maximized(!maximized),
-                        Some(2) => ui.request_close(),
-                        _ => {}
-                    }
-                });
-        });
+    /// The scheme currently in effect (light or dark, following the resolved theme).
+    pub fn active_scheme(&self, t: &Theme) -> &'static theme::Scheme {
+        if t.is_dark() {
+            &theme::DARK_SCHEMES[self.dark_scheme.min(theme::DARK_SCHEMES.len() - 1)]
+        } else {
+            &theme::LIGHT_SCHEMES[self.light_scheme.min(theme::LIGHT_SCHEMES.len() - 1)]
+        }
     }
 
-    fn sidebar(&mut self, ui: &mut Ui<'_>, bg: Color, chrome_theme: Theme) {
+    pub fn accent_line(&self, t: &Theme) -> Color {
+        Color::hex(self.active_scheme(t).accent_line)
+    }
+
+    fn title_bar(&mut self, ui: &mut Ui<'_>) {
+        let focused = ui.window_focused();
+        let maximized = ui.window_maximized();
+        ui.row()
+            .w_fill()
+            .h(40.0)
+            .items_center()
+            .drag_window()
+            .children(|ui| {
+                ui.row()
+                    .pl(14.0)
+                    .gap(8.0)
+                    .items_center()
+                    .children(|ui| {
+                        ui.add(widgets::BrandMark { size: 18.0 });
+                        let t = ui.theme();
+                        ui.text("Rstar")
+                            .font_semibold()
+                            .text_size(13.5)
+                            .text_color(if focused {
+                                t.foreground
+                            } else {
+                                t.muted_foreground
+                            });
+                    });
+                ui.spacer();
+                let mut action = None;
+                if ui
+                    .add(widgets::CaptionButton::new(
+                        widgets::Caption::Minimize,
+                        maximized,
+                        focused,
+                    ))
+                    .clicked()
+                {
+                    action = Some(0u8);
+                }
+                if ui
+                    .add(widgets::CaptionButton::new(
+                        widgets::Caption::Maximize,
+                        maximized,
+                        focused,
+                    ))
+                    .maximize_button()
+                    .clicked()
+                {
+                    action = Some(1);
+                }
+                if ui
+                    .add(widgets::CaptionButton::new(
+                        widgets::Caption::Close,
+                        maximized,
+                        focused,
+                    ))
+                    .clicked()
+                {
+                    action = Some(2);
+                }
+                match action {
+                    Some(0) => ui.minimize_window(),
+                    Some(1) => ui.set_window_maximized(!maximized),
+                    Some(2) => ui.request_close(),
+                    _ => {}
+                }
+            });
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui<'_>) {
         let conn_count = self.demo.connections.len();
-        ui.with_theme(chrome_theme, |ui| {
+        let t = ui.theme();
+        let scheme = self.active_scheme(&t);
+        let local = theme::sidebar_theme(scheme, t);
+        ui.with_theme(local, |ui| {
             ui.column()
                 .w(212.0)
                 .h_fill()
-                .bg(bg)
+                .bg(t.background)
+                .rounded(t.radius_lg)
                 .p(10.0)
                 .gap(2.0)
                 .children(|ui| {
@@ -359,25 +385,37 @@ impl App for Rstar {
         }
 
         let t = ui.theme();
-        let chrome = widgets::sidebar_bg(&t);
-        let chrome_theme = theme::chrome_theme(t);
-        ui.column().fill().bg(t.background).children(|ui| {
-            self.title_bar(ui, chrome, chrome_theme);
-            ui.container(Style::row().w_fill().h(1.0).bg(t.border));
-            ui.row().fill().children(|ui| {
-                self.sidebar(ui, chrome, chrome_theme);
-                ui.container(Style::column().w(1).h_fill().bg(t.border));
-                ui.container(Style::column().fill()).children(|ui| match self.page {
-                    Page::Dashboard => pages::dashboard::show(self, ui),
-                    Page::Proxies => pages::proxies::show(self, ui),
-                    Page::Profiles => pages::profiles::show(self, ui),
-                    Page::Connections => pages::connections::show(self, ui),
-                    Page::Rules => pages::rules::show(self, ui),
-                    Page::Logs => pages::logs::show(self, ui),
-                    Page::Settings => pages::settings::show(self, ui),
-                });
+        let scheme = self.active_scheme(&t);
+        let frame = theme::chrome_bg(scheme);
+        let content = Style::column()
+            .fill()
+            .rounded(t.radius_lg)
+            .bg(t.background)
+            .overflow_hidden();
+        ui.column()
+            .fill()
+            .bg(frame)
+            .pt(6.0)
+            .children(|ui| {
+                self.title_bar(ui);
+                ui.row()
+                    .fill()
+                    .px(6.0)
+                    .pb(6.0)
+                    .gap(6.0)
+                    .children(|ui| {
+                        self.sidebar(ui);
+                        ui.container(content).children(|ui| match self.page {
+                            Page::Dashboard => pages::dashboard::show(self, ui),
+                            Page::Proxies => pages::proxies::show(self, ui),
+                            Page::Profiles => pages::profiles::show(self, ui),
+                            Page::Connections => pages::connections::show(self, ui),
+                            Page::Rules => pages::rules::show(self, ui),
+                            Page::Logs => pages::logs::show(self, ui),
+                            Page::Settings => pages::settings::show(self, ui),
+                        });
+                    });
             });
-        });
 
         pages::profiles::dialogs(self, ui);
         pages::connections::dialogs(self, ui);
