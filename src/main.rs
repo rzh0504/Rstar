@@ -2,6 +2,7 @@ mod app;
 mod code_editor;
 mod core;
 mod icon;
+mod instance;
 mod model;
 mod pages;
 mod store;
@@ -15,6 +16,9 @@ use app::Rstar;
 use cpui::Options;
 
 fn main() -> Result<(), cpui::Error> {
+    let Some(_instance) = instance::acquire() else {
+        return Ok(());
+    };
     let mut state = Rstar::new();
     state.start_core();
     let show = !(cfg!(windows) && state.settings.start_minimized);

@@ -42,6 +42,108 @@ mod imp {
     unsafe extern "system" {
         fn LoadLibraryW(name: *const u16) -> *mut c_void;
         fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn QueryFullProcessImageNameW(
+            process: *mut c_void,
+            flags: u32,
+            name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    #[link(name = "iphlpapi")]
+    unsafe extern "system" {
+        fn GetExtendedTcpTable(
+            table: *mut c_void,
+            size: *mut u32,
+            order: i32,
+            family: u32,
+            class: u32,
+            reserved: u32,
+        ) -> u32;
+    }
+
+    #[repr(C)]
+    struct TcpRowOwnerPid {
+        state: u32,
+        local_addr: u32,
+        local_port: u32,
+        remote_addr: u32,
+        remote_port: u32,
+        owning_pid: u32,
+    }
+
+    fn process_name(pid: u32) -> Option<String> {
+        if pid == 0 {
+            return None;
+        }
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) } != 0;
+        unsafe {
+            CloseHandle(handle);
+        }
+        if !ok || len == 0 {
+            return None;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        let name = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_string();
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// Returns the name of the process listening on `port`, if it can be determined.
+    pub fn port_owner_name(port: u16) -> Option<String> {
+        const AF_INET: u32 = 2;
+        const TCP_TABLE_OWNER_PID_LISTENER: u32 = 3;
+        let mut size: u32 = 0;
+        unsafe {
+            GetExtendedTcpTable(
+                std::ptr::null_mut(),
+                &mut size,
+                0,
+                AF_INET,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            );
+        }
+        if size == 0 {
+            return None;
+        }
+        let words = (size as usize).div_ceil(4) + 1;
+        let mut buf = vec![0u32; words];
+        let mut size = (buf.len() * 4) as u32;
+        let status = unsafe {
+            GetExtendedTcpTable(
+                buf.as_mut_ptr() as *mut c_void,
+                &mut size,
+                0,
+                AF_INET,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        let count = buf[0] as usize;
+        let max = (buf.len() * 4 - 4) / std::mem::size_of::<TcpRowOwnerPid>();
+        let count = count.min(max);
+        let rows = unsafe { (buf.as_ptr().add(1)) as *const TcpRowOwnerPid };
+        for i in 0..count {
+            let row = unsafe { &*rows.add(i) };
+            let local_port = u16::from_be((row.local_port & 0xFFFF) as u16);
+            if local_port == port {
+                return process_name(row.owning_pid)
+                    .or_else(|| Some(format!("PID {}", row.owning_pid)));
+            }
+        }
+        None
     }
 
     fn wide(text: &str) -> Vec<u16> {
@@ -234,6 +336,21 @@ mod imp {
     pub fn set_autostart(_enabled: bool) -> Result<(), String> {
         Err("仅支持 Windows".into())
     }
+    pub fn port_owner_name(_port: u16) -> Option<String> {
+        None
+    }
 }
 
 pub use imp::*;
+
+#[cfg(test)]
+mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn finds_owner_of_listening_port() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let owner = super::port_owner_name(port);
+        assert!(owner.is_some(), "expected an owner process for port {port}");
+    }
+}

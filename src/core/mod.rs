@@ -276,6 +276,39 @@ impl Core {
             return;
         };
 
+        let mut mixed_port = opts.mixed_port;
+        if mixed_port <= u16::MAX as u32 && !port_available(mixed_port as u16) {
+            let owner = crate::winutil::port_owner_name(mixed_port as u16);
+            let owner_text = owner
+                .map(|name| format!("（占用进程：{name}）"))
+                .unwrap_or_default();
+            match find_alternative_port(mixed_port) {
+                Some(free) => {
+                    let _ = tx.send(Event::Toast {
+                        message: format!(
+                            "混合端口 {mixed_port} 已被占用{owner_text}，已自动改用 {free}"
+                        ),
+                        kind: NoticeKind::Warning,
+                    });
+                    mixed_port = free;
+                    self.status.mixed_port = free;
+                }
+                None => {
+                    let _ = tx.send(Event::Toast {
+                        message: format!(
+                            "混合端口 {mixed_port} 已被占用{owner_text}，且未找到可用端口，请释放端口后重启内核"
+                        ),
+                        kind: NoticeKind::Error,
+                    });
+                    let _ = tx.send(Event::Offline {
+                        reason: String::new(),
+                    });
+                    self.rx = Some(rx);
+                    return;
+                }
+            }
+        }
+
         let active_id = self
             .profiles
             .iter()
@@ -285,7 +318,7 @@ impl Core {
         let port = free_port();
         let secret = random_secret();
         let runtime = profiles::RuntimeConfig {
-            mixed_port: opts.mixed_port,
+            mixed_port,
             allow_lan: opts.allow_lan,
             watchdog: opts.watchdog,
             memory_limit_mb: opts.memory_limit_mb,
@@ -1439,6 +1472,26 @@ fn free_port() -> u16 {
         .and_then(|listener| listener.local_addr())
         .map(|addr| addr.port())
         .unwrap_or(19090)
+}
+
+fn port_available(port: u16) -> bool {
+    TcpListener::bind(("127.0.0.1", port)).is_ok()
+}
+
+fn find_alternative_port(preferred: u32) -> Option<u32> {
+    for offset in 1..=100u32 {
+        let port = preferred.saturating_add(offset);
+        if port > u32::from(u16::MAX) {
+            break;
+        }
+        if port_available(port as u16) {
+            return Some(port);
+        }
+    }
+    TcpListener::bind(("127.0.0.1", 0))
+        .ok()
+        .and_then(|listener| listener.local_addr().ok())
+        .map(|addr| u32::from(addr.port()))
 }
 
 #[cfg(windows)]
