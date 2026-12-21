@@ -165,9 +165,15 @@ enum Event {
         message: String,
         kind: NoticeKind,
     },
+    TestNode {
+        node: String,
+        delay: Delay,
+    },
     TestDone {
-        group: String,
-        result: Result<Vec<(String, Delay)>, String>,
+        groups: Vec<String>,
+        nodes: Vec<String>,
+        error: Option<String>,
+        all_timeout: bool,
     },
     ProfileUpdated {
         id: u64,
@@ -199,6 +205,7 @@ pub struct Core {
     traffic_saved_at: Option<Instant>,
     pub memory_mb: f32,
     pub testing: HashSet<String>,
+    pub testing_nodes: HashSet<String>,
     shared: Option<Arc<Shared>>,
     config_tx: Option<Sender<ConfigTask>>,
     schedule_tx: Option<Sender<u64>>,
@@ -235,6 +242,7 @@ impl Core {
             traffic_saved_at: None,
             memory_mb: 0.0,
             testing: HashSet::new(),
+            testing_nodes: HashSet::new(),
             shared: None,
             config_tx: None,
             schedule_tx: None,
@@ -251,6 +259,7 @@ impl Core {
     pub fn start(&mut self, opts: CoreOptions) {
         self.stop_runtime();
         self.testing.clear();
+        self.testing_nodes.clear();
         self.connections.clear();
         for profile in &mut self.profiles {
             profile.updating = false;
@@ -494,6 +503,7 @@ impl Core {
                 Event::Offline { reason } => {
                     self.status.running = false;
                     self.testing.clear();
+                    self.testing_nodes.clear();
                     self.connections.clear();
                     if !reason.is_empty() {
                         notices.push(Notice {
@@ -557,45 +567,49 @@ impl Core {
                         self.update_profile(id);
                     }
                 }
-                Event::TestDone { group, result } => {
-                    self.testing.remove(&group);
-                    match result {
-                        Ok(delays) => {
-                            if let Some(g) = self.groups.iter_mut().find(|g| g.name == group) {
-                                for node in &mut g.nodes {
-                                    if let Some((_, delay)) =
-                                        delays.iter().find(|(name, _)| name == &node.name)
-                                    {
-                                        node.delay = *delay;
-                                    }
-                                }
-                            }
-                            notices.push(Notice {
-                                message: format!("「{group}」测速完成"),
-                                kind: NoticeKind::Info,
-                            });
-                        }
-                        Err(message) => {
-                            let timeout = message.to_ascii_lowercase().contains("timeout")
-                                || message.contains("超时");
-                            if timeout {
-                                if let Some(g) = self.groups.iter_mut().find(|g| g.name == group)
-                                {
-                                    for node in &mut g.nodes {
-                                        node.delay = Delay::Timeout;
-                                    }
-                                }
-                                notices.push(Notice {
-                                    message: format!("「{group}」测速完成（全部超时）"),
-                                    kind: NoticeKind::Info,
-                                });
-                            } else {
-                                notices.push(Notice {
-                                    message: format!("「{group}」测速失败：{message}"),
-                                    kind: NoticeKind::Error,
-                                });
+                Event::TestNode { node, delay } => {
+                    self.testing_nodes.remove(&node);
+                    for group in &mut self.groups {
+                        for entry in &mut group.nodes {
+                            if entry.name == node {
+                                entry.delay = delay;
                             }
                         }
+                    }
+                }
+                Event::TestDone {
+                    groups,
+                    nodes,
+                    error,
+                    all_timeout,
+                } => {
+                    for group in &groups {
+                        self.testing.remove(group);
+                    }
+                    for node in &nodes {
+                        self.testing_nodes.remove(node);
+                    }
+                    if let Some(message) = error {
+                        let message = if groups.len() == 1 {
+                            format!("「{}」测速失败：{message}", groups[0])
+                        } else {
+                            format!("测速失败：{message}")
+                        };
+                        notices.push(Notice {
+                            message,
+                            kind: NoticeKind::Error,
+                        });
+                    } else if groups.len() == 1 {
+                        let suffix = if all_timeout { "（全部超时）" } else { "" };
+                        notices.push(Notice {
+                            message: format!("「{}」测速完成{suffix}", groups[0]),
+                            kind: NoticeKind::Info,
+                        });
+                    } else if !groups.is_empty() {
+                        notices.push(Notice {
+                            message: "全部节点测速完成".into(),
+                            kind: NoticeKind::Info,
+                        });
                     }
                 }
                 Event::ProfileUpdated {
@@ -823,38 +837,54 @@ impl Core {
     }
 
     pub fn test_group(&mut self, group: &str) {
-        if !self.testing.insert(group.to_string()) {
+        if self.testing.contains(group) {
             return;
         }
-        let group = group.to_string();
-        self.spawn(move |shared| {
-            let result = shared
-                .api
-                .group_delay(&group, TEST_TIMEOUT_MS, TEST_URL)
-                .and_then(parse_delays);
-            shared.emit(Event::TestDone { group, result });
-        });
+        let Some(shared) = self.shared.clone() else {
+            return;
+        };
+        let Some(entry) = self.groups.iter().find(|g| g.name == group) else {
+            return;
+        };
+        let nodes = testable_nodes(entry);
+        if nodes.is_empty() {
+            return;
+        }
+        self.testing.insert(group.to_string());
+        for node in &nodes {
+            self.testing_nodes.insert(node.clone());
+        }
+        spawn_test_task(shared, vec![group.to_string()], nodes);
     }
 
     pub fn test_all(&mut self) {
-        let names: Vec<String> = self
-            .groups
-            .iter()
-            .map(|g| g.name.clone())
-            .filter(|name| self.testing.insert(name.clone()))
-            .collect();
-        if names.is_empty() {
+        let Some(shared) = self.shared.clone() else {
+            return;
+        };
+        let mut groups = Vec::new();
+        let mut nodes = Vec::new();
+        let mut seen = HashSet::new();
+        for entry in &self.groups {
+            if self.testing.contains(&entry.name) {
+                continue;
+            }
+            groups.push(entry.name.clone());
+            for node in testable_nodes(entry) {
+                if seen.insert(node.clone()) {
+                    nodes.push(node);
+                }
+            }
+        }
+        if groups.is_empty() || nodes.is_empty() {
             return;
         }
-        self.spawn(move |shared| {
-            for group in names {
-                let result = shared
-                    .api
-                    .group_delay(&group, TEST_TIMEOUT_MS, TEST_URL)
-                    .and_then(parse_delays);
-                shared.emit(Event::TestDone { group, result });
-            }
-        });
+        for group in &groups {
+            self.testing.insert(group.clone());
+        }
+        for node in &nodes {
+            self.testing_nodes.insert(node.clone());
+        }
+        spawn_test_task(shared, groups, nodes);
     }
 
     pub fn close_connection(&mut self, id: &str) {
@@ -2121,20 +2151,119 @@ fn parse_connections(value: &Value) -> (Vec<Connection>, u64) {
     (out, memory)
 }
 
-fn parse_delays(value: Value) -> Result<Vec<(String, Delay)>, String> {
-    if let Some(message) = value.get("message").and_then(Value::as_str) {
-        return Err(message.to_string());
-    }
-    let Some(map) = value.as_object() else {
-        return Err("测速响应格式异常".into());
-    };
-    Ok(map
+fn testable_nodes(group: &ProxyGroup) -> Vec<String> {
+    group
+        .nodes
         .iter()
-        .map(|(name, delay)| {
-            let delay = delay.as_u64().unwrap_or(0);
-            (name.clone(), Delay::from_ms(delay))
-        })
-        .collect())
+        .filter(|node| node.proto != "分组" && !BUILTIN_PROXIES.contains(&node.name.as_str()))
+        .map(|node| node.name.clone())
+        .collect()
+}
+
+const TEST_CONCURRENCY: usize = 16;
+
+fn spawn_test_task(shared: Arc<Shared>, groups: Vec<String>, nodes: Vec<String>) {
+    let cleanup_nodes = nodes.clone();
+    spawn_worker(move || {
+        let queue = Arc::new(Mutex::new(VecDeque::from(nodes)));
+        let fatal = Arc::new(Mutex::new(None::<String>));
+        let aborted = Arc::new(AtomicBool::new(false));
+        let successes = Arc::new(AtomicU64::new(0));
+        let workers = queue
+            .lock()
+            .map(|q| q.len())
+            .unwrap_or(0)
+            .min(TEST_CONCURRENCY);
+        let mut handles = Vec::new();
+        for _ in 0..workers {
+            let shared = shared.clone();
+            let queue = queue.clone();
+            let fatal = fatal.clone();
+            let aborted = aborted.clone();
+            let successes = successes.clone();
+            if let Ok(handle) = thread::Builder::new()
+                .stack_size(256 * 1024)
+                .spawn(move || {
+                    loop {
+                        if shared.stop.load(Ordering::Relaxed) || aborted.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let next = queue.lock().ok().and_then(|mut q| q.pop_front());
+                        let Some(node) = next else {
+                            break;
+                        };
+                        match probe_node_delay(&shared.api, &node) {
+                            Ok(delay) => {
+                                if !matches!(delay, Delay::Timeout) {
+                                    successes.fetch_add(1, Ordering::Relaxed);
+                                }
+                                shared.emit(Event::TestNode { node, delay });
+                            }
+                            Err(message) => {
+                                if let Ok(mut guard) = fatal.lock()
+                                    && guard.is_none()
+                                {
+                                    *guard = Some(message);
+                                }
+                                aborted.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                        }
+                    }
+                })
+            {
+                handles.push(handle);
+            }
+        }
+        for handle in handles {
+            let _ = handle.join();
+        }
+        if shared.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let error = fatal.lock().ok().and_then(|mut guard| guard.take());
+        let all_timeout = successes.load(Ordering::Relaxed) == 0;
+        shared.emit(Event::TestDone {
+            groups,
+            nodes: cleanup_nodes,
+            error,
+            all_timeout,
+        });
+    });
+}
+
+fn probe_node_delay(api: &Api, node: &str) -> Result<Delay, String> {
+    match api.proxy_delay(node, TEST_TIMEOUT_MS, TEST_URL) {
+        Ok(value) => parse_node_delay(&value),
+        Err(message) => {
+            if is_transport_error(&message) {
+                Err(message)
+            } else {
+                Ok(Delay::Timeout)
+            }
+        }
+    }
+}
+
+fn parse_node_delay(value: &Value) -> Result<Delay, String> {
+    if value.get("message").and_then(Value::as_str).is_some() {
+        return Ok(Delay::Timeout);
+    }
+    let delay = value
+        .get("delay")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "测速响应格式异常".to_string())?;
+    Ok(Delay::from_ms(delay))
+}
+
+fn is_transport_error(message: &str) -> bool {
+    message.starts_with("无法连接内核 API")
+        || message.starts_with("发送请求失败")
+        || message.starts_with("读取响应失败")
+        || message.starts_with("无效的 HTTP")
+        || message.starts_with("分块响应被截断")
+        || message.starts_with("无效的分块长度")
+        || message.starts_with("解析响应失败")
 }
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -2318,5 +2447,17 @@ mod tests {
         assert_eq!(group.nodes[1].proto, "SS");
         assert_eq!(group.nodes[1].delay, Delay::Timeout);
         assert_eq!(group.nodes[2].delay, Delay::Untested);
+    }
+
+    #[test]
+    fn parses_node_delay_result() {
+        let ok: Value = serde_json::from_str(r#"{"delay":120}"#).unwrap();
+        let zero: Value = serde_json::from_str(r#"{"delay":0}"#).unwrap();
+        let err: Value = serde_json::from_str(r#"{"message":"timeout"}"#).unwrap();
+        let malformed: Value = serde_json::from_str("{}").unwrap();
+        assert_eq!(parse_node_delay(&ok).unwrap(), Delay::Ms(120));
+        assert_eq!(parse_node_delay(&zero).unwrap(), Delay::Timeout);
+        assert_eq!(parse_node_delay(&err).unwrap(), Delay::Timeout);
+        assert!(parse_node_delay(&malformed).is_err());
     }
 }

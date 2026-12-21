@@ -144,7 +144,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         proto: &node.proto,
                                         delay: node.delay,
                                         selected: selectable && group.selected == ni,
-                                        testing,
+                                        testing: app.core.testing_nodes.contains(&node.name),
                                         selectable,
                                     });
                                     let tile = if selectable {

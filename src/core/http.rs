@@ -111,10 +111,10 @@ impl Api {
         self.send("DELETE", "/connections", None)
     }
 
-    pub fn group_delay(&self, group: &str, timeout_ms: u32, url: &str) -> Result<Value, String> {
+    pub fn proxy_delay(&self, name: &str, timeout_ms: u32, url: &str) -> Result<Value, String> {
         let path = format!(
-            "/group/{}/delay?timeout={timeout_ms}&url={}",
-            encode_component(group),
+            "/proxies/{}/delay?timeout={timeout_ms}&url={}",
+            encode_component(name),
             encode_component(url)
         );
         self.get(&path)
