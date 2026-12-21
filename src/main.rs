@@ -4,8 +4,10 @@ mod icon;
 mod model;
 mod pages;
 mod store;
+mod sysproxy;
 mod theme;
 mod widgets;
+mod winutil;
 
 use app::Rstar;
 use cpui::Options;

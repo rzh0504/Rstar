@@ -199,7 +199,6 @@ fn mode_card(app: &mut Rstar, ui: &mut Ui<'_>) {
         });
         if sys_changed {
             app.core.status.system_proxy = system_proxy;
-            ui.toast("系统代理开关已保存，自动接管尚未实现");
         }
 
         let mut tun = app.core.status.tun;

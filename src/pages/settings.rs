@@ -132,15 +132,14 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     app.core.set_allow_lan(app.core.status.allow_lan);
                 }
                 widgets::row_divider(ui);
-                if switch_row(
+                // Applied/restored (and toasted) by the shell at the end of the frame.
+                switch_row(
                     ui,
                     &mut app.core.status.system_proxy,
                     true,
                     "系统代理",
                     None,
-                ) {
-                    ui.toast("系统代理开关已保存，自动接管尚未实现");
-                }
+                );
                 widgets::row_divider(ui);
                 if switch_row(
                     ui,

@@ -8,6 +8,7 @@ use crate::core::{Core, CoreOptions, NoticeKind};
 use crate::model::{LogLevel, Net};
 use crate::pages;
 use crate::store;
+use crate::sysproxy::{SyncOutcome, SystemProxy};
 use crate::theme;
 use crate::widgets;
 
@@ -203,6 +204,7 @@ pub struct Rstar {
     font_rx: Option<Receiver<Vec<String>>>,
     font_requested: bool,
     last_saved: String,
+    sys_proxy: SystemProxy,
 }
 
 impl Rstar {
@@ -223,10 +225,17 @@ impl Rstar {
             font_rx: None,
             font_requested: false,
             last_saved: String::new(),
+            sys_proxy: SystemProxy::new(),
         };
         store::load(&mut app);
         app.last_saved = store::serialize(&app);
         app
+    }
+
+    fn sync_system_proxy(&mut self) -> Result<SyncOutcome, String> {
+        let enabled = self.core.status.system_proxy && self.core.status.running;
+        let port = self.core.status.mixed_port.min(u16::MAX as u32) as u16;
+        self.sys_proxy.sync(enabled, port)
     }
 
     /// Starts the Concord sidecar using the saved preferences.
@@ -543,6 +552,19 @@ impl App for Rstar {
 
         pages::profiles::dialogs(self, ui);
         pages::connections::dialogs(self, ui);
+
+        match self.sync_system_proxy() {
+            Ok(SyncOutcome::Applied) => {
+                ui.toast("系统代理已开启");
+            }
+            Ok(SyncOutcome::Restored) => {
+                ui.toast("系统代理已关闭");
+            }
+            Ok(_) => {}
+            Err(message) => {
+                ui.toast(message).danger();
+            }
+        }
 
         let snapshot = store::serialize(self);
         if snapshot != self.last_saved {
