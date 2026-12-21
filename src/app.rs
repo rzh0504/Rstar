@@ -9,6 +9,14 @@ use crate::store;
 use crate::theme;
 use crate::widgets;
 
+const ROOT_TOP_PAD: f32 = 6.0;
+const TITLEBAR_HEIGHT: f32 = 40.0;
+const ISLAND_MARGIN: f32 = 6.0;
+const ISLAND_GAP: f32 = 6.0;
+const SIDEBAR_WIDTH: f32 = 212.0;
+/// Windows 11 rounds top-level window corners at 8 effective pixels.
+const WINDOW_CORNER: f32 = 8.0;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Dashboard,
@@ -253,7 +261,7 @@ impl Rstar {
         let maximized = ui.window_maximized();
         ui.row()
             .w_fill()
-            .h(40.0)
+            .h(TITLEBAR_HEIGHT)
             .items_center()
             .drag_window()
             .children(|ui| {
@@ -315,48 +323,51 @@ impl Rstar {
             });
     }
 
-    fn sidebar(&mut self, ui: &mut Ui<'_>) {
+    fn sidebar(&mut self, ui: &mut Ui<'_>, radii: [f32; 4]) {
         let conn_count = self.demo.connections.len();
         let t = ui.theme();
         let scheme = self.active_scheme(&t);
         let local = theme::sidebar_theme(scheme, t);
         ui.with_theme(local, |ui| {
-            ui.column()
-                .w(212.0)
+            let panel = Style::column()
+                .w(SIDEBAR_WIDTH)
                 .h_fill()
                 .bg(t.background)
-                .rounded(t.radius_lg)
                 .p(10.0)
                 .gap(2.0)
-                .children(|ui| {
-                    ui.sidebar_label("概览");
-                    ui.sidebar_item(&mut self.page, Page::Dashboard, "仪表盘")
-                        .icon(Page::Dashboard.icon());
-                    ui.sidebar_item(&mut self.page, Page::Proxies, "代理")
-                        .icon(Page::Proxies.icon());
-                    ui.sidebar_item(&mut self.page, Page::Profiles, "订阅")
-                        .icon(Page::Profiles.icon());
+                .rounded_tl(radii[0])
+                .rounded_tr(radii[1])
+                .rounded_br(radii[2])
+                .rounded_bl(radii[3]);
+            ui.container(panel).children(|ui| {
+                ui.sidebar_label("概览");
+                ui.sidebar_item(&mut self.page, Page::Dashboard, "仪表盘")
+                    .icon(Page::Dashboard.icon());
+                ui.sidebar_item(&mut self.page, Page::Proxies, "代理")
+                    .icon(Page::Proxies.icon());
+                ui.sidebar_item(&mut self.page, Page::Profiles, "订阅")
+                    .icon(Page::Profiles.icon());
 
-                    ui.sidebar_label("流量与规则");
-                    if conn_count > 0 {
-                        ui.sidebar_item(&mut self.page, Page::Connections, "连接")
-                            .icon(Page::Connections.icon())
-                            .badge(conn_count);
-                    } else {
-                        ui.sidebar_item(&mut self.page, Page::Connections, "连接")
-                            .icon(Page::Connections.icon());
-                    }
-                    ui.sidebar_item(&mut self.page, Page::Rules, "规则")
-                        .icon(Page::Rules.icon());
-                    ui.sidebar_item(&mut self.page, Page::Logs, "日志")
-                        .icon(Page::Logs.icon());
+                ui.sidebar_label("流量与规则");
+                if conn_count > 0 {
+                    ui.sidebar_item(&mut self.page, Page::Connections, "连接")
+                        .icon(Page::Connections.icon())
+                        .badge(conn_count);
+                } else {
+                    ui.sidebar_item(&mut self.page, Page::Connections, "连接")
+                        .icon(Page::Connections.icon());
+                }
+                ui.sidebar_item(&mut self.page, Page::Rules, "规则")
+                    .icon(Page::Rules.icon());
+                ui.sidebar_item(&mut self.page, Page::Logs, "日志")
+                    .icon(Page::Logs.icon());
 
-                    ui.sidebar_label("其他");
-                    ui.sidebar_item(&mut self.page, Page::Settings, "设置")
-                        .icon(Page::Settings.icon());
-                    ui.spacer();
-                    self.sidebar_footer(ui);
-                });
+                ui.sidebar_label("其他");
+                ui.sidebar_item(&mut self.page, Page::Settings, "设置")
+                    .icon(Page::Settings.icon());
+                ui.spacer();
+                self.sidebar_footer(ui);
+            });
         });
     }
 
@@ -454,24 +465,60 @@ impl App for Rstar {
             left: 10.0,
         });
 
-        let content = Style::column()
-            .fill()
-            .rounded(t.radius_lg)
-            .bg(t.background)
-            .overflow_hidden();
+        // Concentric corners: an island corner close to a rounded window corner (Windows 11 uses
+        // 8px, and maximized windows have none) follows the window's radius, like Winc.
+        let (win_w, _) = ui.window_size();
+        let outer = if cfg!(windows) && !ui.window_maximized() {
+            WINDOW_CORNER
+        } else {
+            0.0
+        };
+        let base = t.radius_lg;
+        let concentric = |dx: f32, dy: f32| {
+            if outer > 0.0 && (-0.5..outer).contains(&dx) && (-0.5..outer).contains(&dy) {
+                (outer - dx.max(dy).max(0.0)).max(outer * 0.5)
+            } else {
+                base
+            }
+        };
+        let island_top = ROOT_TOP_PAD + TITLEBAR_HEIGHT;
+        let sidebar_right = ISLAND_MARGIN + SIDEBAR_WIDTH;
+        let content_left = sidebar_right + ISLAND_GAP;
+        let content_right = win_w - ISLAND_MARGIN;
+        let sidebar_radii = [
+            concentric(ISLAND_MARGIN, island_top),
+            concentric(win_w - sidebar_right, island_top),
+            concentric(win_w - sidebar_right, ISLAND_MARGIN),
+            concentric(ISLAND_MARGIN, ISLAND_MARGIN),
+        ];
+        let content_radii = [
+            concentric(content_left, island_top),
+            concentric(win_w - content_right, island_top),
+            concentric(win_w - content_right, ISLAND_MARGIN),
+            concentric(content_left, ISLAND_MARGIN),
+        ];
+
         ui.column()
             .fill()
             .bg(frame)
-            .pt(6.0)
+            .pt(ROOT_TOP_PAD)
             .children(|ui| {
                 self.title_bar(ui);
                 ui.row()
                     .fill()
-                    .px(6.0)
-                    .pb(6.0)
-                    .gap(6.0)
+                    .px(ISLAND_MARGIN)
+                    .pb(ISLAND_MARGIN)
+                    .gap(ISLAND_GAP)
                     .children(|ui| {
-                        self.sidebar(ui);
+                        self.sidebar(ui, sidebar_radii);
+                        let content = Style::column()
+                            .fill()
+                            .bg(t.background)
+                            .overflow_hidden()
+                            .rounded_tl(content_radii[0])
+                            .rounded_tr(content_radii[1])
+                            .rounded_br(content_radii[2])
+                            .rounded_bl(content_radii[3]);
                         ui.container(content).children(|ui| match self.page {
                             Page::Dashboard => pages::dashboard::show(self, ui),
                             Page::Proxies => pages::proxies::show(self, ui),

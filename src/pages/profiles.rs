@@ -4,7 +4,7 @@ use cpui::{IconName, Ui};
 
 use crate::app::Rstar;
 use crate::mock::{LogLevel, fmt_traffic};
-use crate::widgets::{self, CardExt};
+use crate::widgets;
 
 enum ProfileAction {
     Activate(u64),
@@ -64,9 +64,10 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             for profile in &app.demo.profiles {
                 let active = profile.active;
                 let updating = profile.updating(now);
-                ui.card_flat()
-                    .when(active, |card| card.border(1.0, t.accent.alpha(0.55)))
-                    .children(|ui| {
+                widgets::card_flat(
+                    ui,
+                    Some(if active { t.accent.alpha(0.55) } else { t.border }),
+                    |ui| {
                         ui.row()
                             .w_fill()
                             .items_start()

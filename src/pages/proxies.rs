@@ -4,7 +4,7 @@ use cpui::{IconName, Ui};
 
 use crate::app::Rstar;
 use crate::mock::{GroupKind, LogLevel};
-use crate::widgets::{self, CardExt};
+use crate::widgets;
 
 fn group_icon(kind: GroupKind) -> IconName {
     match kind {
@@ -86,7 +86,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 };
 
                 ui.key(group.name.as_str(), |ui| {
-                    ui.card_flat().children(|ui| {
+                    widgets::card_flat(ui, None, |ui| {
                         ui.row()
                             .w_fill()
                             .items_center()

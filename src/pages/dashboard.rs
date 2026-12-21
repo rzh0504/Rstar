@@ -2,7 +2,7 @@ use cpui::Ui;
 
 use crate::app::{Page, Rstar};
 use crate::mock::{LogLevel, Mode, Net, fmt_speed, fmt_traffic};
-use crate::widgets::{self, CardExt};
+use crate::widgets;
 
 const MODES: [(Mode, &str); 3] = [
     (Mode::Rule, "规则"),
@@ -41,7 +41,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 .gap(12.0)
                 .items_stretch()
                 .children(|ui| {
-                    ui.card_flat().children(|ui| {
+                    widgets::card_flat(ui, None, |ui| {
                         ui.text("核心状态").text_sm().muted();
                         ui.row().items_center().gap(8.0).children(|ui| {
                             widgets::status_dot(ui, status_color, 9.0);
@@ -53,7 +53,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             .text_sm()
                             .muted();
                     });
-                    ui.card_flat().children(|ui| {
+                    widgets::card_flat(ui, None, |ui| {
                         ui.text("活跃连接").text_sm().muted();
                         ui.text(format!("{total_conns}"))
                             .text_size(20.0)
@@ -61,7 +61,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             .tabular_nums(true);
                         ui.text(format!("TCP {tcp} · UDP {udp}")).text_sm().muted();
                     });
-                    ui.card_flat().children(|ui| {
+                    widgets::card_flat(ui, None, |ui| {
                         ui.text("今日流量").text_sm().muted();
                         ui.text(fmt_traffic(today_total))
                             .text_size(20.0)
@@ -75,7 +75,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         .text_sm()
                         .muted();
                     });
-                    ui.card_flat().children(|ui| {
+                    widgets::card_flat(ui, None, |ui| {
                         ui.text("界面内存").text_sm().muted();
                         ui.text(format!("{memory:.1} MB"))
                             .text_size(20.0)
@@ -90,7 +90,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 .gap(16.0)
                 .items_start()
                 .children(|ui| {
-                    ui.card_flat().children(|ui| {
+                    widgets::card_flat(ui, None, |ui| {
                         ui.row()
                             .w_fill()
                             .justify_between()
@@ -159,7 +159,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
 }
 
 fn mode_card(app: &mut Rstar, ui: &mut Ui<'_>) {
-    ui.card_flat().children(|ui| {
+    widgets::card_flat(ui, None, |ui| {
         ui.text("代理模式").font_semibold().text_size(15.0);
 
         let mut mode = app.demo.core.mode;
@@ -229,7 +229,7 @@ fn switch_line(ui: &mut Ui<'_>, title: &str, control: impl FnOnce(&mut Ui<'_>)) 
 
 fn node_card(app: &mut Rstar, ui: &mut Ui<'_>) {
     let t = ui.theme();
-    ui.card_flat().children(|ui| {
+    widgets::card_flat(ui, None, |ui| {
         ui.row()
             .w_fill()
             .items_center()

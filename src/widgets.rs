@@ -1,30 +1,23 @@
 //! Reusable custom widgets and small drawing helpers built on `ui.canvas`.
 
 use cpui::{
-    Color, ColorStop, Container, CursorIcon, FillRule, Font, FontWeight, GradientShape, IconName,
-    Painter, Path, Rect, Response, Sizing, StrokeStyle, Style, Theme, Ui, Widget,
+    Color, ColorStop, CursorIcon, FillRule, Font, FontWeight, GradientShape, IconName, Painter,
+    Path, Rect, Response, Sizing, StrokeStyle, Style, Theme, Ui, Widget,
 };
 
 use crate::mock::fmt_speed;
 
-/// A flat card: surface, hairline border, no drop shadow.
-pub trait CardExt<'a> {
-    fn card_flat(&mut self) -> Container<'_, 'a>;
-}
-
-impl<'a> CardExt<'a> for Ui<'a> {
-    fn card_flat(&mut self) -> Container<'_, 'a> {
-        let t = self.theme();
-        self.container(
-            Style::column()
-                .w_fill()
-                .p(t.spacing * 2.0)
-                .gap(t.spacing * 1.5)
-                .bg(t.surface)
-                .border(1.0, t.border)
-                .rounded(t.radius_lg),
-        )
-    }
+/// A flat card: surface, hairline border (or `border` if given), no drop shadow.
+pub fn card_flat(ui: &mut Ui<'_>, border: Option<Color>, content: impl FnOnce(&mut Ui<'_>)) {
+    let t = ui.theme();
+    let style = Style::column()
+        .w_fill()
+        .p(t.spacing * 2.0)
+        .gap(t.spacing * 1.5)
+        .bg(t.surface)
+        .border(1.0, border.unwrap_or(t.border))
+        .rounded(t.radius_lg);
+    ui.container(style).children(content);
 }
 
 pub fn delay_color(t: &Theme, delay: Option<u32>) -> Color {
