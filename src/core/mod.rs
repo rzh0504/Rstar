@@ -1186,7 +1186,7 @@ fn random_secret() -> String {
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(1)
             ^ ((std::process::id() as u64) << 17);
-        for chunk in bytes.chunks_exact_mut(4) {
+        for chunk in bytes.as_chunks_mut::<4>().0 {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
