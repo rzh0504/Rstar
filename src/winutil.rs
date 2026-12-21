@@ -3,6 +3,7 @@
 #[cfg(windows)]
 mod imp {
     use std::ffi::c_void;
+    use std::sync::OnceLock;
 
     type Hkey = isize;
     const HKEY_CURRENT_USER: Hkey = 0x8000_0001u32 as i32 as isize;
@@ -89,7 +90,25 @@ mod imp {
     pub fn reg_get_str(subkey: &str, name: &str) -> Option<String> {
         let subkey = wide(subkey);
         let name = wide(name);
-        let mut buf = vec![0u16; 1024];
+        let mut needed: u32 = 0;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut needed,
+            )
+        };
+        if status != 0 && status != 234 {
+            return None;
+        }
+        if needed == 0 {
+            return Some(String::new());
+        }
+        let mut buf = vec![0u16; (needed as usize).div_ceil(2)];
         let mut size = (buf.len() * 2) as u32;
         let status = unsafe {
             RegGetValueW(
@@ -143,19 +162,31 @@ mod imp {
         }
     }
 
-    pub fn refresh_internet() {
-        // Loaded on demand so the shell does not map WinINet until system proxy is used.
-        unsafe {
-            let module = LoadLibraryW(wide("wininet.dll").as_ptr());
+    type InternetSetOptionWFn =
+        unsafe extern "system" fn(*mut c_void, u32, *mut c_void, u32) -> i32;
+
+    fn internet_set_option() -> Option<InternetSetOptionWFn> {
+        static PROC: OnceLock<Option<InternetSetOptionWFn>> = OnceLock::new();
+        *PROC.get_or_init(|| unsafe {
+            let name = wide("wininet.dll");
+            let module = LoadLibraryW(name.as_ptr());
             if module.is_null() {
-                return;
+                return None;
             }
             let proc = GetProcAddress(module, c"InternetSetOptionW".as_ptr().cast());
             if proc.is_null() {
-                return;
+                return None;
             }
-            let set_option: unsafe extern "system" fn(*mut c_void, u32, *mut c_void, u32) -> i32 =
-                std::mem::transmute(proc);
+            Some(std::mem::transmute::<*mut c_void, InternetSetOptionWFn>(proc))
+        })
+    }
+
+    pub fn refresh_internet() {
+        // Loaded on demand so the shell does not map WinINet until system proxy is used.
+        let Some(set_option) = internet_set_option() else {
+            return;
+        };
+        unsafe {
             set_option(
                 std::ptr::null_mut(),
                 INTERNET_OPTION_SETTINGS_CHANGED,
