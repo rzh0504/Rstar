@@ -1,4 +1,4 @@
-use cpui::{Edges, IconName, Options, Style, Ui, Window};
+use cpui::{Edges, IconName, Options, Shortcut, Style, Ui, Window};
 
 use crate::app::{EditorKind, Rstar};
 use crate::code_editor::{self, Syntax};
@@ -52,10 +52,21 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
         ),
     };
     let window_title = format!("{kind_title} · {}", state.profile_name);
+    if ui.shortcut_pressed(Shortcut::command('f'))
+        || ui.shortcut_pressed(Shortcut::command('h'))
+    {
+        state.editor.open_find();
+        ui.request_repaint();
+    }
+    if ui.shortcut_pressed(Shortcut::command('g')) {
+        state.editor.open_goto();
+        ui.request_repaint();
+    }
     let mut win_action = None;
-    let mut save = false;
+    let mut save = ui.shortcut_pressed(Shortcut::command('s')) && state.modified();
     let mut cancel = false;
     let mut close_editor = false;
+    let mut notice: Option<String> = None;
     ui.column().fill().bg(frame).children(|ui| {
         ui.row()
             .w_fill()
@@ -144,6 +155,113 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 }
                             });
                         });
+                    if state.editor.find_open {
+                        ui.row()
+                            .w_fill()
+                            .gap(6.0)
+                            .items_center()
+                            .children(|ui| {
+                                let query = ui
+                                    .text_input(&mut state.editor.find_query)
+                                    .placeholder("查找")
+                                    .mono()
+                                    .small()
+                                    .w(190.0)
+                                    .aria_label("查找")
+                                    .response();
+                                if state.editor.find_focus {
+                                    ui.focus(&query);
+                                    state.editor.find_focus = false;
+                                }
+                                let replace = ui
+                                    .text_input(&mut state.editor.replace_text)
+                                    .placeholder("替换为")
+                                    .mono()
+                                    .small()
+                                    .w(190.0)
+                                    .aria_label("替换为")
+                                    .response();
+                                let count = state.editor.match_count();
+                                ui.text(format!("{count} 处")).text_sm().muted();
+                                if query.submitted() || ui.button("下一个").small().outline().clicked() {
+                                    state.editor.find_next();
+                                    ui.request_repaint();
+                                }
+                                if ui.button("上一个").small().outline().clicked() {
+                                    state.editor.find_prev();
+                                    ui.request_repaint();
+                                }
+                                if ui.button("替换").small().outline().clicked() {
+                                    state.editor.replace_current();
+                                    ui.request_repaint();
+                                }
+                                if ui.button("全部替换").small().outline().clicked() {
+                                    let n = state.editor.replace_all();
+                                    if n > 0 {
+                                        notice = Some(format!("已替换 {n} 处"));
+                                    }
+                                    ui.request_repaint();
+                                }
+                                if replace.submitted() {
+                                    state.editor.replace_current();
+                                    ui.request_repaint();
+                                }
+                                ui.spacer();
+                                if ui
+                                    .button("")
+                                    .icon(IconName::Close)
+                                    .icon_only()
+                                    .ghost()
+                                    .small()
+                                    .tooltip("关闭查找")
+                                    .clicked()
+                                {
+                                    state.editor.close_find();
+                                }
+                            });
+                    }
+                    if state.editor.goto_open {
+                        ui.row()
+                            .w_fill()
+                            .gap(6.0)
+                            .items_center()
+                            .children(|ui| {
+                                ui.text("跳转到行").text_sm().muted();
+                                let input = ui
+                                    .text_input(&mut state.editor.goto_input)
+                                    .placeholder("行号")
+                                    .small()
+                                    .w(100.0)
+                                    .aria_label("行号")
+                                    .response();
+                                if state.editor.goto_focus {
+                                    ui.focus(&input);
+                                    state.editor.goto_focus = false;
+                                }
+                                let submit =
+                                    input.submitted() || ui.button("跳转").small().outline().clicked();
+                                if submit
+                                    && let Ok(line) =
+                                        state.editor.goto_input.trim().parse::<usize>()
+                                {
+                                    state.editor.goto_line(line);
+                                    state.editor.close_goto();
+                                    state.editor.goto_input.clear();
+                                    ui.request_repaint();
+                                }
+                                if ui
+                                    .button("")
+                                    .icon(IconName::Close)
+                                    .icon_only()
+                                    .ghost()
+                                    .small()
+                                    .tooltip("关闭跳转")
+                                    .clicked()
+                                {
+                                    state.editor.close_goto();
+                                }
+                            });
+                    }
                     if let Some(error) = &state.error {
                         let err_bg = t.danger.alpha(if t.is_dark() { 0.14 } else { 0.08 });
                         ui.container(
@@ -233,6 +351,9 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
         ui.close_window();
     } else {
         app.editor = Some(state);
+    }
+    if let Some(message) = notice {
+        app.notify_success(message);
     }
     dialogs(app, ui);
 }
