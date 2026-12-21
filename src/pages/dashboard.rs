@@ -1,7 +1,7 @@
 use cpui::{IconName, Ui};
 
 use crate::app::{Page, Rstar};
-use crate::model::{Mode, Net, fmt_speed, fmt_traffic};
+use crate::model::{HISTORY, Mode, Net, fmt_speed, fmt_traffic};
 use crate::widgets;
 
 const MODES: [(Mode, &str); 3] = [
@@ -122,7 +122,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             .children(|ui| {
                                 ui.column().gap(2.0).children(|ui| {
                                     ui.text("实时流量").font_semibold().text_size(15.0);
-                                    ui.text("最近 60 秒").text_sm().muted();
+                                    ui.text(format!("最近 {HISTORY} 秒")).text_sm().muted();
                                 });
                                 ui.row().gap(16.0).items_center().children(|ui| {
                                     ui.row().gap(6.0).items_center().children(|ui| {

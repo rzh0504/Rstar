@@ -5,7 +5,7 @@ use cpui::{
     Path, Rect, Response, Sizing, StrokeStyle, Style, Theme, Ui, Widget,
 };
 
-use crate::model::{Delay, fmt_speed};
+use crate::model::{Delay, HISTORY, fmt_speed};
 
 /// Tinted, borderless block fill used for cards and groups.
 pub fn soft_bg(t: &Theme) -> Color {
@@ -484,7 +484,12 @@ pub fn traffic_chart(ui: &mut Ui<'_>, down: &[f32], up: &[f32], accent_line: Col
         let peak = fmt_speed(top);
         let pw = p.measure(font, &peak);
         p.text(font, (cw - pw, 0.0), peak, t.muted_foreground);
-        p.text(font, (0.0, h - 14.0), "60 秒前", t.muted_foreground);
+        p.text(
+            font,
+            (0.0, h - 14.0),
+            format!("{HISTORY} 秒前"),
+            t.muted_foreground,
+        );
         let now_w = p.measure(font, "现在");
         p.text(font, (cw - now_w, h - 14.0), "现在", t.muted_foreground);
     });
