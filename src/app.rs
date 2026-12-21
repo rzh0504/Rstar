@@ -221,7 +221,7 @@ pub struct Rstar {
     pub font_families: Vec<String>,
     font_rx: Option<Receiver<Vec<String>>>,
     font_requested: bool,
-    last_saved: String,
+    last_saved: u64,
     sys_proxy: SystemProxy,
     tray: Option<Tray>,
     tray_started: bool,
@@ -249,7 +249,7 @@ impl Rstar {
             font_families: Vec::new(),
             font_rx: None,
             font_requested: false,
-            last_saved: String::new(),
+            last_saved: 0,
             sys_proxy: SystemProxy::new(),
             tray: None,
             tray_started: false,
@@ -259,7 +259,7 @@ impl Rstar {
             hotkey_failed: false,
         };
         store::load(&mut app);
-        app.last_saved = store::serialize(&app);
+        app.last_saved = store::fingerprint(&app);
         app
     }
 
@@ -340,10 +340,11 @@ impl Rstar {
     }
 
     fn persist_prefs(&mut self) {
-        let snapshot = store::serialize(self);
-        if snapshot != self.last_saved {
+        let hash = store::fingerprint(self);
+        if hash != self.last_saved {
+            let snapshot = store::serialize(self);
             store::save(&snapshot);
-            self.last_saved = snapshot;
+            self.last_saved = hash;
         }
     }
 

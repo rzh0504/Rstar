@@ -1,6 +1,7 @@
 //! Persists user preferences to a small key=value file, without external dependencies.
 
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 use cpui::Appearance;
@@ -41,6 +42,41 @@ fn parse_bool(value: &str) -> Option<bool> {
         "false" => Some(false),
         _ => None,
     }
+}
+
+/// A cheap hash of every persisted preference, used to skip per-frame serialization.
+pub fn fingerprint(app: &Rstar) -> u64 {
+    let appearance = match app.appearance {
+        Appearance::System => "system",
+        Appearance::Light => "light",
+        Appearance::Dark => "dark",
+    };
+    let light = theme::LIGHT_SCHEMES
+        .get(app.light_scheme)
+        .map_or("winc-day", |s| s.id);
+    let dark = theme::DARK_SCHEMES
+        .get(app.dark_scheme)
+        .map_or("winc-night", |s| s.id);
+    let core = &app.core.status;
+    let s = &app.settings;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    appearance.hash(&mut hasher);
+    light.hash(&mut hasher);
+    dark.hash(&mut hasher);
+    s.ui_font.trim().hash(&mut hasher);
+    s.ui_font_size.to_bits().hash(&mut hasher);
+    s.compact.hash(&mut hasher);
+    core.mixed_port.hash(&mut hasher);
+    core.allow_lan.hash(&mut hasher);
+    core.system_proxy.hash(&mut hasher);
+    core.tun.hash(&mut hasher);
+    s.watchdog.hash(&mut hasher);
+    s.memory_limit.hash(&mut hasher);
+    s.autostart.hash(&mut hasher);
+    s.start_minimized.hash(&mut hasher);
+    s.close_to_tray.hash(&mut hasher);
+    s.global_hotkey.hash(&mut hasher);
+    hasher.finish()
 }
 
 pub fn serialize(app: &Rstar) -> String {
