@@ -1,0 +1,239 @@
+//! Persists user preferences to a small key=value file, without external dependencies.
+
+use std::fs;
+use std::path::PathBuf;
+
+use cpui::Appearance;
+
+use crate::app::Rstar;
+use crate::theme;
+
+fn config_dir() -> PathBuf {
+    if cfg!(windows)
+        && let Ok(appdata) = std::env::var("APPDATA")
+        && !appdata.is_empty()
+    {
+        return PathBuf::from(appdata).join("Rstar");
+    }
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("rstar");
+    }
+    if cfg!(target_os = "macos")
+        && let Ok(home) = std::env::var("HOME")
+    {
+        return PathBuf::from(home).join("Library/Application Support/Rstar");
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join(".config/rstar");
+    }
+    PathBuf::from(".rstar")
+}
+
+pub fn config_path() -> PathBuf {
+    config_dir().join("settings.conf")
+}
+
+fn parse_bool(value: &str) -> Option<bool> {
+    match value {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+pub fn serialize(app: &Rstar) -> String {
+    let appearance = match app.appearance {
+        Appearance::System => "system",
+        Appearance::Light => "light",
+        Appearance::Dark => "dark",
+    };
+    let light = theme::LIGHT_SCHEMES
+        .get(app.light_scheme)
+        .map_or("winc-day", |s| s.id);
+    let dark = theme::DARK_SCHEMES
+        .get(app.dark_scheme)
+        .map_or("winc-night", |s| s.id);
+    let core = &app.demo.core;
+    let s = &app.settings;
+    format!(
+        "appearance={appearance}\n\
+         light_scheme={light}\n\
+         dark_scheme={dark}\n\
+         compact={}\n\
+         mixed_port={}\n\
+         allow_lan={}\n\
+         system_proxy={}\n\
+         tun={}\n\
+         watchdog={}\n\
+         memory_limit={}\n\
+         autostart={}\n\
+         start_minimized={}\n\
+         close_to_tray={}\n",
+        s.compact,
+        core.mixed_port,
+        core.allow_lan,
+        core.system_proxy,
+        core.tun,
+        s.watchdog,
+        s.memory_limit,
+        s.autostart,
+        s.start_minimized,
+        s.close_to_tray
+    )
+}
+
+pub fn apply(app: &mut Rstar, text: &str) {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        match key {
+            "appearance" => match value {
+                "system" => app.appearance = Appearance::System,
+                "light" => app.appearance = Appearance::Light,
+                "dark" => app.appearance = Appearance::Dark,
+                _ => {}
+            },
+            "light_scheme" => {
+                if let Some(i) = theme::LIGHT_SCHEMES.iter().position(|s| s.id == value) {
+                    app.light_scheme = i;
+                }
+            }
+            "dark_scheme" => {
+                if let Some(i) = theme::DARK_SCHEMES.iter().position(|s| s.id == value) {
+                    app.dark_scheme = i;
+                }
+            }
+            "compact" => {
+                if let Some(v) = parse_bool(value) {
+                    app.settings.compact = v;
+                }
+            }
+            "mixed_port" => {
+                if let Ok(v) = value.parse::<u32>()
+                    && (1024..=65535).contains(&v)
+                {
+                    app.demo.core.mixed_port = v;
+                }
+            }
+            "allow_lan" => {
+                if let Some(v) = parse_bool(value) {
+                    app.demo.core.allow_lan = v;
+                }
+            }
+            "system_proxy" => {
+                if let Some(v) = parse_bool(value) {
+                    app.demo.core.system_proxy = v;
+                }
+            }
+            "tun" => {
+                if let Some(v) = parse_bool(value) {
+                    app.demo.core.tun = v;
+                }
+            }
+            "watchdog" => {
+                if let Some(v) = parse_bool(value) {
+                    app.settings.watchdog = v;
+                }
+            }
+            "memory_limit" => {
+                if let Ok(v) = value.parse::<u32>()
+                    && (16..=512).contains(&v)
+                {
+                    app.settings.memory_limit = v;
+                }
+            }
+            "autostart" => {
+                if let Some(v) = parse_bool(value) {
+                    app.settings.autostart = v;
+                }
+            }
+            "start_minimized" => {
+                if let Some(v) = parse_bool(value) {
+                    app.settings.start_minimized = v;
+                }
+            }
+            "close_to_tray" => {
+                if let Some(v) = parse_bool(value) {
+                    app.settings.close_to_tray = v;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Applies the saved preferences to a freshly built app.
+pub fn load(app: &mut Rstar) {
+    if let Ok(text) = fs::read_to_string(config_path()) {
+        apply(app, &text);
+    }
+}
+
+pub fn save(text: &str) {
+    let path = config_path();
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let _ = fs::write(path, text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_preferences() {
+        let mut source = Rstar::new();
+        source.appearance = Appearance::Dark;
+        source.light_scheme = 2;
+        source.dark_scheme = 1;
+        source.settings.compact = true;
+        source.settings.memory_limit = 96;
+        source.settings.autostart = true;
+        source.demo.core.mixed_port = 7899;
+        source.demo.core.tun = true;
+        source.demo.core.allow_lan = true;
+        source.demo.core.system_proxy = false;
+        let text = serialize(&source);
+
+        let mut target = Rstar::new();
+        target.light_scheme = 0;
+        target.dark_scheme = 0;
+        target.settings.compact = false;
+        target.settings.memory_limit = 48;
+        target.demo.core.mixed_port = 7890;
+        apply(&mut target, &text);
+
+        assert_eq!(target.appearance, Appearance::Dark);
+        assert_eq!(target.light_scheme, 2);
+        assert_eq!(target.dark_scheme, 1);
+        assert!(target.settings.compact);
+        assert_eq!(target.settings.memory_limit, 96);
+        assert!(target.settings.autostart);
+        assert_eq!(target.demo.core.mixed_port, 7899);
+        assert!(target.demo.core.tun);
+        assert!(target.demo.core.allow_lan);
+        assert!(!target.demo.core.system_proxy);
+    }
+
+    #[test]
+    fn ignores_unknown_or_invalid_lines() {
+        let mut app = Rstar::new();
+        app.light_scheme = 1;
+        apply(
+            &mut app,
+            "# comment\nlight_scheme=missing\nmixed_port=70000\ntun=maybe\nunknown=1\n",
+        );
+        assert_eq!(app.light_scheme, 1);
+        assert_eq!(app.demo.core.mixed_port, 7890);
+        assert!(!app.demo.core.tun);
+    }
+}

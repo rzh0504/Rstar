@@ -23,34 +23,24 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             ui.card_flat().children(|ui| {
                 card_title(ui, accent_line, "外观", IconName::Palette);
 
-                widgets::setting_row(
-                    ui,
-                    "颜色模式",
-                    "跟随系统的浅色 / 深色设置，或固定为其中一种",
-                    |ui| {
-                        let changed = ui
-                            .segmented(&mut app.appearance)
-                            .aria_label("颜色模式")
-                            .children(|group| {
-                                for (value, label) in APPEARANCES {
-                                    group.item(value, label);
-                                }
-                            });
-                        if changed {
-                            ui.set_appearance(app.appearance);
-                        }
-                    },
-                );
+                widgets::setting_row(ui, "颜色模式", None, |ui| {
+                    let changed = ui
+                        .segmented(&mut app.appearance)
+                        .aria_label("颜色模式")
+                        .children(|group| {
+                            for (value, label) in APPEARANCES {
+                                group.item(value, label);
+                            }
+                        });
+                    if changed {
+                        ui.set_appearance(app.appearance);
+                    }
+                });
 
                 scheme_section(ui, app, false, accent_line);
                 scheme_section(ui, app, true, accent_line);
 
-                if toggle_row(
-                    ui,
-                    &mut app.settings.compact,
-                    "紧凑密度",
-                    "降低控件高度与间距，一屏显示更多内容",
-                ) {
+                if toggle_row(ui, &mut app.settings.compact, "紧凑密度", None) {
                     let (light, dark) = app.themes();
                     ui.set_themes(light, dark);
                 }
@@ -62,7 +52,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 widgets::setting_row(
                     ui,
                     "混合端口",
-                    "HTTP 与 SOCKS5 共用端口，默认 7890",
+                    Some("HTTP 与 SOCKS5 共用的本地端口，默认 7890"),
                     |ui| {
                         ui.number_input(&mut app.demo.core.mixed_port, 1024u32..=65535)
                             .w(120.0)
@@ -70,19 +60,9 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     },
                 );
 
-                toggle_row(
-                    ui,
-                    &mut app.demo.core.allow_lan,
-                    "允许局域网连接",
-                    "让同一网络下的其他设备使用本机代理",
-                );
+                toggle_row(ui, &mut app.demo.core.allow_lan, "允许局域网连接", None);
 
-                if toggle_row(
-                    ui,
-                    &mut app.demo.core.system_proxy,
-                    "系统代理",
-                    "自动配置系统 HTTP 代理",
-                ) {
+                if toggle_row(ui, &mut app.demo.core.system_proxy, "系统代理", None) {
                     ui.toast(if app.demo.core.system_proxy {
                         "系统代理已开启（演示）"
                     } else {
@@ -94,7 +74,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     ui,
                     &mut app.demo.core.tun,
                     "TUN 模式",
-                    "接管全部流量，需要管理员权限",
+                    Some("接管全部流量，需要管理员权限"),
                 ) {
                     let on = app.demo.core.tun;
                     app.demo.push_log(
@@ -115,23 +95,23 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 widgets::setting_row(
                     ui,
                     "内核版本",
-                    "Concord，由 Rust 编写的代理内核（演示数据）",
+                    Some("Concord，由 Rust 编写的代理内核（演示数据）"),
                     |ui| {
                         ui.badge("0.1.0 · Mock");
                     },
                 );
 
-                let watchdog = toggle_row(
+                toggle_row(
                     ui,
                     &mut app.settings.watchdog,
                     "内存看门狗",
-                    "内存吃紧时主动释放空闲连接与缓存",
+                    Some("内存吃紧时主动释放空闲连接与缓存"),
                 );
                 let enabled = app.settings.watchdog;
                 widgets::setting_row(
                     ui,
                     "内存上限",
-                    "内核进程的内存预算，单位 MiB",
+                    Some("内核进程的内存预算，单位 MiB"),
                     |ui| {
                         ui.number_input(&mut app.settings.memory_limit, 16u32..=512)
                             .w(120.0)
@@ -139,52 +119,36 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             .disabled(!enabled);
                     },
                 );
-                let _ = watchdog;
 
-                widgets::setting_row(
-                    ui,
-                    "运行日志",
-                    "查看内核实时输出的路由与连接日志",
-                    |ui| {
-                        if ui
-                            .button("打开日志")
-                            .icon(IconName::Terminal)
-                            .outline()
-                            .small()
-                            .clicked()
-                        {
-                            app.page = Page::Logs;
-                        }
-                    },
-                );
+                widgets::setting_row(ui, "运行日志", None, |ui| {
+                    if ui
+                        .button("打开日志")
+                        .icon(IconName::Terminal)
+                        .outline()
+                        .small()
+                        .clicked()
+                    {
+                        app.page = Page::Logs;
+                    }
+                });
             });
 
             ui.card_flat().children(|ui| {
                 card_title(ui, accent_line, "启动与窗口", IconName::Monitor);
 
-                toggle_row(
-                    ui,
-                    &mut app.settings.autostart,
-                    "开机自启",
-                    "登录系统后自动启动 Rstar",
-                );
-                toggle_row(
-                    ui,
-                    &mut app.settings.start_minimized,
-                    "启动时最小化",
-                    "启动后直接驻留在系统托盘，不显示主窗口",
-                );
+                toggle_row(ui, &mut app.settings.autostart, "开机自启", None);
+                toggle_row(ui, &mut app.settings.start_minimized, "启动时最小化", None);
                 toggle_row(
                     ui,
                     &mut app.settings.close_to_tray,
                     "关闭时最小化到托盘",
-                    "关闭主窗口后代理继续在后台运行",
+                    Some("关闭主窗口后代理继续在后台运行"),
                 );
 
                 widgets::setting_row(
                     ui,
                     "显示主窗口",
-                    "在任何应用中唤出或隐藏主窗口",
+                    Some("全局快捷键：在任何应用中唤出或隐藏主窗口"),
                     |ui| {
                         ui.kbd(Shortcut::parse("mod-shift-r").unwrap_or(Shortcut::command('r')));
                     },
@@ -235,12 +199,7 @@ fn scheme_section(ui: &mut Ui<'_>, app: &mut Rstar, dark: bool, accent_line: Col
     let current = if dark { app.dark_scheme } else { app.light_scheme };
     let mut picked: Option<usize> = None;
     ui.column().w_fill().gap(8.0).pt(2.0).children(|ui| {
-        ui.row().gap(6.0).items_center().children(|ui| {
-            ui.text(title).text_sm().muted().font_medium();
-            if let Some(scheme) = list.get(current) {
-                ui.text(format!("· {}", scheme.desc)).text_sm().muted();
-            }
-        });
+        ui.text(title).text_sm().muted().font_medium();
         ui.flow().w_fill().gap(10.0).children(|ui| {
             for (i, scheme) in list.iter().enumerate() {
                 let tile = widgets::SchemeTile {
@@ -267,11 +226,11 @@ fn scheme_section(ui: &mut Ui<'_>, app: &mut Rstar, dark: bool, accent_line: Col
     }
 }
 
-fn toggle_row(ui: &mut Ui<'_>, value: &mut bool, title: &str, description: &str) -> bool {
+fn toggle_row(ui: &mut Ui<'_>, value: &mut bool, title: &str, tip: Option<&str>) -> bool {
     let mut next = *value;
     let mut changed = false;
     let label = title.to_string();
-    widgets::setting_row(ui, title, description, |ui| {
+    widgets::setting_row(ui, title, tip, |ui| {
         changed = ui.switch(&mut next, "").aria_label(label).changed();
     });
     if changed {

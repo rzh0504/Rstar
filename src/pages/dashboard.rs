@@ -182,7 +182,7 @@ fn mode_card(app: &mut Rstar, ui: &mut Ui<'_>) {
 
         let mut system_proxy = app.demo.core.system_proxy;
         let mut sys_changed = false;
-        widgets::setting_row(ui, "系统代理", "自动配置系统 HTTP 代理", |ui| {
+        widgets::setting_row(ui, "系统代理", None, |ui| {
             sys_changed = ui
                 .switch(&mut system_proxy, "")
                 .aria_label("系统代理")
@@ -199,9 +199,14 @@ fn mode_card(app: &mut Rstar, ui: &mut Ui<'_>) {
 
         let mut tun = app.demo.core.tun;
         let mut tun_changed = false;
-        widgets::setting_row(ui, "TUN 模式", "接管全部流量，需要管理员权限", |ui| {
-            tun_changed = ui.switch(&mut tun, "").aria_label("TUN 模式").changed();
-        });
+        widgets::setting_row(
+            ui,
+            "TUN 模式",
+            Some("接管全部流量，需要管理员权限"),
+            |ui| {
+                tun_changed = ui.switch(&mut tun, "").aria_label("TUN 模式").changed();
+            },
+        );
         if tun_changed {
             app.demo.core.tun = tun;
             app.demo

@@ -3,6 +3,7 @@
 use cpui::{Color, Theme};
 
 pub struct Scheme {
+    pub id: &'static str,
     pub name: &'static str,
     pub desc: &'static str,
     pub dark: bool,
@@ -27,6 +28,7 @@ pub struct Scheme {
 
 pub const LIGHT_SCHEMES: [Scheme; 3] = [
     Scheme {
+        id: "winc-day",
         name: "晴昼",
         desc: "略带灰的白底 · 冷调",
         dark: false,
@@ -43,6 +45,7 @@ pub const LIGHT_SCHEMES: [Scheme; 3] = [
         added: 0x16805F,
     },
     Scheme {
+        id: "winc-paper",
         name: "宣纸",
         desc: "米白纸底 · 暖调",
         dark: false,
@@ -59,6 +62,7 @@ pub const LIGHT_SCHEMES: [Scheme; 3] = [
         added: 0x157A5A,
     },
     Scheme {
+        id: "sky",
         name: "晴空",
         desc: "纯白底 · 经典蓝",
         dark: false,
@@ -78,6 +82,7 @@ pub const LIGHT_SCHEMES: [Scheme; 3] = [
 
 pub const DARK_SCHEMES: [Scheme; 3] = [
     Scheme {
+        id: "winc-night",
         name: "夜航",
         desc: "蓝灰炭底 · 默认深色",
         dark: true,
@@ -94,6 +99,7 @@ pub const DARK_SCHEMES: [Scheme; 3] = [
         added: 0x5FBFA0,
     },
     Scheme {
+        id: "winc-slate",
         name: "远山",
         desc: "柔和岩灰 · 低反差",
         dark: true,
@@ -110,6 +116,7 @@ pub const DARK_SCHEMES: [Scheme; 3] = [
         added: 0x66C2A5,
     },
     Scheme {
+        id: "ink",
         name: "墨蓝",
         desc: "近黑蓝灰 · 高对比",
         dark: true,

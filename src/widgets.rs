@@ -62,22 +62,29 @@ pub fn page_header(
         });
 }
 
-/// A label on the left and a control on the right, for settings pages.
+/// A settings row: the label on the left (with an optional info icon carrying `tip` as a
+/// tooltip) and a control on the right.
 pub fn setting_row(
     ui: &mut Ui<'_>,
     title: &str,
-    description: &str,
+    tip: Option<&str>,
     control: impl FnOnce(&mut Ui<'_>),
 ) {
+    let t = ui.theme();
     ui.row()
         .w_fill()
         .gap(16)
         .items_center()
         .justify_between()
         .children(|ui| {
-            ui.column().gap(2).children(|ui| {
+            ui.row().gap(4).items_center().children(|ui| {
                 ui.text(title);
-                ui.text(description).text_sm().muted();
+                if let Some(tip) = tip {
+                    ui.icon(IconName::Info)
+                        .size(14.0)
+                        .text_color(t.muted_foreground)
+                        .tooltip(tip);
+                }
             });
             ui.row().gap(8).items_center().children(control);
         });

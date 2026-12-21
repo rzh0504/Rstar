@@ -2,6 +2,7 @@ mod app;
 mod icon;
 mod mock;
 mod pages;
+mod store;
 mod theme;
 mod widgets;
 
@@ -17,6 +18,7 @@ fn main() -> Result<(), cpui::Error> {
         .min_size(940.0, 640.0)
         .centered()
         .decorations(false)
+        .appearance(state.appearance)
         .icon(icon::app_icon())
         .themes(light, dark);
     cpui::run(options, state)

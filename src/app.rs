@@ -4,6 +4,7 @@ use cpui::{App, Appearance, Color, IconName, Sort, Style, Theme, Ui};
 
 use crate::mock::{Demo, DemoEvent, LogLevel, Net};
 use crate::pages;
+use crate::store;
 use crate::theme;
 use crate::widgets;
 
@@ -161,11 +162,12 @@ pub struct Rstar {
     pub log_ui: LogUi,
     last_tick: Instant,
     repaint_at: Option<Instant>,
+    last_saved: String,
 }
 
 impl Rstar {
     pub fn new() -> Rstar {
-        Rstar {
+        let mut app = Rstar {
             page: Page::Dashboard,
             demo: Demo::new(),
             settings: Settings::default(),
@@ -179,7 +181,11 @@ impl Rstar {
             log_ui: LogUi::default(),
             last_tick: Instant::now(),
             repaint_at: None,
-        }
+            last_saved: String::new(),
+        };
+        store::load(&mut app);
+        app.last_saved = store::serialize(&app);
+        app
     }
 
     pub fn light_theme(&self) -> Theme {
@@ -419,5 +425,11 @@ impl App for Rstar {
 
         pages::profiles::dialogs(self, ui);
         pages::connections::dialogs(self, ui);
+
+        let snapshot = store::serialize(self);
+        if snapshot != self.last_saved {
+            store::save(&snapshot);
+            self.last_saved = snapshot;
+        }
     }
 }
