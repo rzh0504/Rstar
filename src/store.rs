@@ -293,6 +293,9 @@ mod tests {
     fn ignores_unknown_or_invalid_lines() {
         let mut app = Rstar::new();
         app.light_scheme = 1;
+        app.core.status.mixed_port = 7890;
+        app.core.status.tun = false;
+        app.settings.ui_font_size = crate::app::DEFAULT_UI_FONT_SIZE;
         apply(
             &mut app,
             "# comment\nlight_scheme=missing\nmixed_port=70000\ntun=maybe\nui_font_size=99\nunknown=1\n",
