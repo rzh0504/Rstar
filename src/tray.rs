@@ -305,10 +305,9 @@ mod imp {
         let row_bytes = SIZE.div_ceil(16) * 2;
         let mut mask = vec![0u8; row_bytes * SIZE];
         for y in 0..SIZE {
-            let dst_row = SIZE - 1 - y;
             for x in 0..SIZE {
                 if rgba[(y * SIZE + x) * 4 + 3] < 16 {
-                    mask[dst_row * row_bytes + x / 8] |= 0x80 >> (x % 8);
+                    mask[y * row_bytes + x / 8] |= 0x80 >> (x % 8);
                 }
             }
         }
