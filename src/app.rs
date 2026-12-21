@@ -1,6 +1,7 @@
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use cpui::{App, Appearance, Color, IconName, Sort, Style, Theme, Ui};
+use cpui::{App, Appearance, Color, Edges, FontSpec, IconName, Sort, Style, Theme, Ui};
 
 use crate::mock::{Demo, DemoEvent, LogLevel, Net};
 use crate::pages;
@@ -126,7 +127,11 @@ impl Default for LogUi {
     }
 }
 
+pub const DEFAULT_UI_FONT_SIZE: f32 = if cfg!(target_os = "macos") { 13.0 } else { 14.0 };
+
 pub struct Settings {
+    pub ui_font: String,
+    pub ui_font_size: f32,
     pub watchdog: bool,
     pub memory_limit: u32,
     pub autostart: bool,
@@ -138,6 +143,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            ui_font: String::new(),
+            ui_font_size: DEFAULT_UI_FONT_SIZE,
             watchdog: true,
             memory_limit: 48,
             autostart: false,
@@ -146,6 +153,26 @@ impl Default for Settings {
             compact: false,
         }
     }
+}
+
+/// Turns a stored font setting into a [`FontSpec`]: a font file path when it looks like one,
+/// otherwise a family name.
+pub fn font_spec(value: &str) -> Option<FontSpec> {
+    let text = value.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    let path_like = text.contains('/')
+        || text.contains('\\')
+        || lower.ends_with(".ttf")
+        || lower.ends_with(".ttc")
+        || lower.ends_with(".otf");
+    Some(if path_like {
+        FontSpec::Path(text.into())
+    } else {
+        FontSpec::Name(text.to_string())
+    })
 }
 
 pub struct Rstar {
@@ -160,6 +187,9 @@ pub struct Rstar {
     pub conn_ui: ConnUi,
     pub rule_ui: RuleUi,
     pub log_ui: LogUi,
+    pub font_families: Vec<String>,
+    font_rx: Option<Receiver<Vec<String>>>,
+    font_requested: bool,
     last_tick: Instant,
     repaint_at: Option<Instant>,
     last_saved: String,
@@ -179,6 +209,9 @@ impl Rstar {
             conn_ui: ConnUi::default(),
             rule_ui: RuleUi::default(),
             log_ui: LogUi::default(),
+            font_families: Vec::new(),
+            font_rx: None,
+            font_requested: false,
             last_tick: Instant::now(),
             repaint_at: None,
             last_saved: String::new(),
@@ -190,12 +223,12 @@ impl Rstar {
 
     pub fn light_theme(&self) -> Theme {
         let scheme = &theme::LIGHT_SCHEMES[self.light_scheme.min(theme::LIGHT_SCHEMES.len() - 1)];
-        theme::cpui_theme(scheme, self.settings.compact)
+        theme::cpui_theme(scheme, self.settings.compact, self.settings.ui_font_size)
     }
 
     pub fn dark_theme(&self) -> Theme {
         let scheme = &theme::DARK_SCHEMES[self.dark_scheme.min(theme::DARK_SCHEMES.len() - 1)];
-        theme::cpui_theme(scheme, self.settings.compact)
+        theme::cpui_theme(scheme, self.settings.compact, self.settings.ui_font_size)
     }
 
     pub fn themes(&self) -> (Theme, Theme) {
@@ -225,7 +258,7 @@ impl Rstar {
             .drag_window()
             .children(|ui| {
                 ui.row()
-                    .pl(14.0)
+                    .pl(23.0)
                     .gap(8.0)
                     .items_center()
                     .children(|ui| {
@@ -393,6 +426,34 @@ impl App for Rstar {
         let t = ui.theme();
         let scheme = self.active_scheme(&t);
         let frame = theme::chrome_bg(scheme);
+
+        if !self.font_requested {
+            self.font_requested = true;
+            let (tx, rx) = channel();
+            let waker = ui.waker();
+            std::thread::spawn(move || {
+                let names: Vec<String> = cpui_render::installed_fonts()
+                    .iter()
+                    .map(|family| family.name.clone())
+                    .collect();
+                let _ = tx.send(names);
+                waker.wake();
+            });
+            self.font_rx = Some(rx);
+        }
+        if let Some(rx) = &self.font_rx
+            && let Ok(names) = rx.try_recv()
+        {
+            self.font_families = names;
+            self.font_rx = None;
+        }
+        ui.set_toast_insets(Edges {
+            top: 52.0,
+            right: 10.0,
+            bottom: 10.0,
+            left: 10.0,
+        });
+
         let content = Style::column()
             .fill()
             .rounded(t.radius_lg)

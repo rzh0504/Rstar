@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 cpui = "0.4.3"
+cpui-render = "0.4.3"
 
 [profile.dev]
 opt-level = 1

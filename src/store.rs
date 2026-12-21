@@ -61,6 +61,8 @@ pub fn serialize(app: &Rstar) -> String {
         "appearance={appearance}\n\
          light_scheme={light}\n\
          dark_scheme={dark}\n\
+         ui_font={}\n\
+         ui_font_size={}\n\
          compact={}\n\
          mixed_port={}\n\
          allow_lan={}\n\
@@ -71,6 +73,8 @@ pub fn serialize(app: &Rstar) -> String {
          autostart={}\n\
          start_minimized={}\n\
          close_to_tray={}\n",
+        s.ui_font.trim(),
+        s.ui_font_size,
         s.compact,
         core.mixed_port,
         core.allow_lan,
@@ -109,6 +113,16 @@ pub fn apply(app: &mut Rstar, text: &str) {
             "dark_scheme" => {
                 if let Some(i) = theme::DARK_SCHEMES.iter().position(|s| s.id == value) {
                     app.dark_scheme = i;
+                }
+            }
+            "ui_font" => {
+                app.settings.ui_font = value.to_string();
+            }
+            "ui_font_size" => {
+                if let Ok(v) = value.parse::<f32>()
+                    && (12.0..=18.0).contains(&v)
+                {
+                    app.settings.ui_font_size = v.round();
                 }
             }
             "compact" => {
@@ -195,6 +209,8 @@ mod tests {
         source.appearance = Appearance::Dark;
         source.light_scheme = 2;
         source.dark_scheme = 1;
+        source.settings.ui_font = "Microsoft YaHei UI".into();
+        source.settings.ui_font_size = 16.0;
         source.settings.compact = true;
         source.settings.memory_limit = 96;
         source.settings.autostart = true;
@@ -207,6 +223,8 @@ mod tests {
         let mut target = Rstar::new();
         target.light_scheme = 0;
         target.dark_scheme = 0;
+        target.settings.ui_font.clear();
+        target.settings.ui_font_size = 14.0;
         target.settings.compact = false;
         target.settings.memory_limit = 48;
         target.demo.core.mixed_port = 7890;
@@ -215,6 +233,8 @@ mod tests {
         assert_eq!(target.appearance, Appearance::Dark);
         assert_eq!(target.light_scheme, 2);
         assert_eq!(target.dark_scheme, 1);
+        assert_eq!(target.settings.ui_font, "Microsoft YaHei UI");
+        assert_eq!(target.settings.ui_font_size, 16.0);
         assert!(target.settings.compact);
         assert_eq!(target.settings.memory_limit, 96);
         assert!(target.settings.autostart);
@@ -230,10 +250,11 @@ mod tests {
         app.light_scheme = 1;
         apply(
             &mut app,
-            "# comment\nlight_scheme=missing\nmixed_port=70000\ntun=maybe\nunknown=1\n",
+            "# comment\nlight_scheme=missing\nmixed_port=70000\ntun=maybe\nui_font_size=99\nunknown=1\n",
         );
         assert_eq!(app.light_scheme, 1);
         assert_eq!(app.demo.core.mixed_port, 7890);
         assert!(!app.demo.core.tun);
+        assert_eq!(app.settings.ui_font_size, crate::app::DEFAULT_UI_FONT_SIZE);
     }
 }

@@ -1830,6 +1830,7 @@ name = "rstar"
 version = "0.1.0"
 dependencies = [
  "cpui",
+ "cpui-render",
 ]
 
 [[package]]

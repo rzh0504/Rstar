@@ -47,6 +47,31 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             });
 
             ui.card_flat().children(|ui| {
+                card_title(ui, accent_line, "字体", IconName::Font);
+
+                font_row(app, ui);
+
+                widgets::setting_row(
+                    ui,
+                    "界面字号",
+                    Some("界面正文大小，12–18 px，立即生效"),
+                    |ui| {
+                        let mut size = app.settings.ui_font_size;
+                        if ui
+                            .number_input(&mut size, 12.0f32..=18.0)
+                            .w(96.0)
+                            .aria_label("界面字号")
+                            .changed()
+                        {
+                            app.settings.ui_font_size = size.round().clamp(12.0, 18.0);
+                            let (light, dark) = app.themes();
+                            ui.set_themes(light, dark);
+                        }
+                    },
+                );
+            });
+
+            ui.card_flat().children(|ui| {
                 card_title(ui, accent_line, "代理", IconName::Globe);
 
                 widgets::setting_row(
@@ -237,4 +262,78 @@ fn toggle_row(ui: &mut Ui<'_>, value: &mut bool, title: &str, tip: Option<&str>)
         *value = next;
     }
     changed
+}
+
+fn is_path_like(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    text.contains('/')
+        || text.contains('\\')
+        || lower.ends_with(".ttf")
+        || lower.ends_with(".ttc")
+        || lower.ends_with(".otf")
+}
+
+fn font_row(app: &mut Rstar, ui: &mut Ui<'_>) {
+    let mut options: Vec<(String, String)> = Vec::with_capacity(app.font_families.len() + 1);
+    options.push(("系统默认".to_string(), "系统默认".to_string()));
+    for name in &app.font_families {
+        options.push((name.clone(), name.clone()));
+    }
+    let mut shown = if app.settings.ui_font.is_empty() {
+        "系统默认".to_string()
+    } else {
+        app.settings.ui_font.clone()
+    };
+    if shown != "系统默认" && !options.iter().any(|(v, _)| v == &shown) {
+        options.push((shown.clone(), shown.clone()));
+    }
+    let mut created: Option<String> = None;
+    let mut picked: Option<String> = None;
+    widgets::setting_row(
+        ui,
+        "界面字体",
+        Some("重启后生效；可选择已安装字体，或输入字体文件路径；留空使用系统默认"),
+        |ui| {
+            let changed = ui
+                .combobox(&mut shown, &options)
+                .w(220.0)
+                .placeholder("系统默认")
+                .aria_label("界面字体")
+                .creatable(&mut created)
+                .changed();
+            if changed {
+                picked = Some(shown.clone());
+            }
+        },
+    );
+    let Some(choice) = created.or(picked) else {
+        return;
+    };
+    let choice = choice.trim().to_string();
+    if choice.is_empty() || choice == "系统默认" {
+        if !app.settings.ui_font.is_empty() {
+            app.settings.ui_font.clear();
+            ui.toast("界面字体已恢复为系统默认，重启后生效");
+        }
+        return;
+    }
+    let resolved = app
+        .font_families
+        .iter()
+        .find(|name| name.eq_ignore_ascii_case(&choice))
+        .cloned();
+    let accepted = if is_path_like(&choice) {
+        std::path::Path::new(&choice).is_file()
+    } else {
+        resolved.is_some() || app.font_families.is_empty()
+    };
+    if accepted {
+        let final_name = resolved.unwrap_or(choice);
+        if app.settings.ui_font != final_name {
+            app.settings.ui_font = final_name.clone();
+            ui.toast(format!("界面字体已设为「{final_name}」，重启后生效"));
+        }
+    } else {
+        ui.toast(format!("未找到字体「{choice}」")).danger();
+    }
 }

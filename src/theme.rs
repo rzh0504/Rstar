@@ -168,7 +168,7 @@ fn shade(c: Color, dark: bool, toward: f32) -> Color {
 }
 
 /// Builds the cpui theme for `scheme` with the light or dark base metrics.
-pub fn cpui_theme(s: &Scheme, compact: bool) -> Theme {
+pub fn cpui_theme(s: &Scheme, compact: bool, font_size: f32) -> Theme {
     let dark = s.dark;
     let card = Color::hex(s.card);
     let popup = Color::hex(s.popup);
@@ -209,7 +209,10 @@ pub fn cpui_theme(s: &Scheme, compact: bool) -> Theme {
         tooltip_foreground: card,
         ..base
     };
-    let mut theme = theme.with_accent(accent).with_radius(6.0);
+    let mut theme = theme
+        .with_accent(accent)
+        .with_font_size(font_size)
+        .with_radius(6.0);
     // Winc pairs every filled accent with white text; keep that even when black scores higher.
     theme.accent_foreground = WHITE;
     theme.ring = accent_line.alpha(if dark { 0.4 } else { 0.28 });

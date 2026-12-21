@@ -273,7 +273,7 @@ impl Widget for NodeTile<'_> {
                 p.circle(c, 7.0, 1.5, if hovered { t.border_strong } else { t.border });
             }
 
-            let scale = p.theme().text_scale;
+            let scale = p.theme().text_scale * (p.theme().font_size / 14.0);
             let name_font = Font::ui(13.0 * scale).weight(FontWeight(560));
             let proto_font = Font::ui(11.0 * scale);
             let delay_font = Font::ui(12.0 * scale)
@@ -402,7 +402,7 @@ pub fn traffic_chart(ui: &mut Ui<'_>, down: &[f32], up: &[f32], accent_line: Col
         draw_series(p, &down_pts, accent_line, 0.0, pad_t, cw, ch, 2.0);
         draw_series(p, &up_pts, t.warning, 0.0, pad_t, cw, ch, 1.75);
 
-        let font = Font::ui(p.theme().text_size(11.0));
+        let font = Font::ui(p.theme().text_size(11.0 * p.theme().font_size / 14.0));
         let peak = fmt_speed(top);
         let pw = p.measure(font, &peak);
         p.text(font, (cw - pw, 0.0), peak, t.muted_foreground);
@@ -524,7 +524,8 @@ impl Widget for SchemeTile {
                 p.line(pair[0], pair[1], 1.3, warning.alpha(0.85));
             }
 
-            let font = Font::ui(p.theme().text_size(12.0)).weight(if self.selected {
+            let label_size = 12.0 * p.theme().font_size / 14.0;
+            let font = Font::ui(p.theme().text_size(label_size)).weight(if self.selected {
                 FontWeight(560)
             } else {
                 FontWeight(450)

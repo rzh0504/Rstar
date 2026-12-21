@@ -12,7 +12,7 @@ use cpui::Options;
 fn main() -> Result<(), cpui::Error> {
     let state = Rstar::new();
     let (light, dark) = state.themes();
-    let options = Options::new("Rstar")
+    let mut options = Options::new("Rstar")
         .app_id("com.rstar.client")
         .size(1140.0, 740.0)
         .min_size(940.0, 640.0)
@@ -21,5 +21,8 @@ fn main() -> Result<(), cpui::Error> {
         .appearance(state.appearance)
         .icon(icon::app_icon())
         .themes(light, dark);
+    if let Some(spec) = app::font_spec(&state.settings.ui_font) {
+        options = options.font(spec);
+    }
     cpui::run(options, state)
 }
