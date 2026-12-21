@@ -38,6 +38,7 @@ pub struct CoreOptions {
     pub allow_lan: bool,
     pub watchdog: bool,
     pub memory_limit_mb: u32,
+    pub unified_delay: bool,
     pub tun: bool,
 }
 
@@ -322,6 +323,7 @@ impl Core {
             allow_lan: opts.allow_lan,
             watchdog: opts.watchdog,
             memory_limit_mb: opts.memory_limit_mb,
+            unified_delay: opts.unified_delay,
             controller_port: port,
             secret: secret.clone(),
             active_id,
@@ -954,6 +956,25 @@ impl Core {
                     });
                     refresh_configs_quiet(&shared);
                 }
+            }
+        });
+    }
+
+    pub fn set_unified_delay(&mut self, enabled: bool) {
+        self.enqueue_config(move |shared| {
+            shared.update_runtime(|rt| rt.unified_delay = enabled);
+            match reload_active(&shared) {
+                Ok(()) => {
+                    shared.emit(Event::Toast {
+                        message: "内核配置已重新加载".into(),
+                        kind: NoticeKind::Info,
+                    });
+                    refresh_now(&shared);
+                }
+                Err(e) => shared.emit(Event::Toast {
+                    message: format!("应用内核设置失败：{e}"),
+                    kind: NoticeKind::Error,
+                }),
             }
         });
     }

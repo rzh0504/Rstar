@@ -64,6 +64,7 @@ pub struct RuntimeConfig {
     pub allow_lan: bool,
     pub watchdog: bool,
     pub memory_limit_mb: u32,
+    pub unified_delay: bool,
     pub controller_port: u16,
     pub secret: String,
     pub active_id: u64,
@@ -189,6 +190,7 @@ pub fn build_core_config(profile_yaml: &str, cfg: &RuntimeConfig) -> String {
             format!("127.0.0.1:{}", cfg.controller_port),
         ),
         ("secret", format!("\"{}\"", cfg.secret)),
+        ("unified-delay", cfg.unified_delay.to_string()),
         ("memory-watchdog", cfg.watchdog.to_string()),
         (
             "memory-limit",
@@ -717,6 +719,7 @@ mod tests {
             allow_lan: false,
             watchdog: true,
             memory_limit_mb: 48,
+            unified_delay: true,
             controller_port: 19090,
             secret: "s3cret".into(),
             active_id: 1,
@@ -727,6 +730,7 @@ mod tests {
         assert!(out.contains("allow-lan: false\n"));
         assert!(out.contains("external-controller: 127.0.0.1:19090\n"));
         assert!(out.contains("secret: \"s3cret\"\n"));
+        assert!(out.contains("unified-delay: true\n"));
         assert!(out.contains("memory-watchdog: true\n"));
         assert!(out.contains("memory-limit: 50331648\n"));
         assert!(!out.contains("mixed-port: 1234"));

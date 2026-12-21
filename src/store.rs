@@ -71,6 +71,7 @@ pub fn fingerprint(app: &Rstar) -> u64 {
     core.system_proxy.hash(&mut hasher);
     core.tun.hash(&mut hasher);
     s.watchdog.hash(&mut hasher);
+    s.unified_delay.hash(&mut hasher);
     s.memory_limit.hash(&mut hasher);
     s.autostart.hash(&mut hasher);
     s.start_minimized.hash(&mut hasher);
@@ -105,6 +106,7 @@ pub fn serialize(app: &Rstar) -> String {
          system_proxy={}\n\
          tun={}\n\
          watchdog={}\n\
+         unified_delay={}\n\
          memory_limit={}\n\
          autostart={}\n\
          start_minimized={}\n\
@@ -118,6 +120,7 @@ pub fn serialize(app: &Rstar) -> String {
         core.system_proxy,
         core.tun,
         s.watchdog,
+        s.unified_delay,
         s.memory_limit,
         s.autostart,
         s.start_minimized,
@@ -195,6 +198,11 @@ pub fn apply(app: &mut Rstar, text: &str) {
                     app.settings.watchdog = v;
                 }
             }
+            "unified_delay" => {
+                if let Some(v) = parse_bool(value) {
+                    app.settings.unified_delay = v;
+                }
+            }
             "memory_limit" => {
                 if let Ok(v) = value.parse::<u32>()
                     && (16..=512).contains(&v)
@@ -258,6 +266,7 @@ mod tests {
         source.settings.memory_limit = 96;
         source.settings.autostart = true;
         source.settings.global_hotkey = true;
+        source.settings.unified_delay = false;
         source.core.status.mixed_port = 7899;
         source.core.status.tun = true;
         source.core.status.allow_lan = true;
@@ -283,6 +292,7 @@ mod tests {
         assert_eq!(target.settings.memory_limit, 96);
         assert!(target.settings.autostart);
         assert!(target.settings.global_hotkey);
+        assert!(!target.settings.unified_delay);
         assert_eq!(target.core.status.mixed_port, 7899);
         assert!(target.core.status.tun);
         assert!(target.core.status.allow_lan);

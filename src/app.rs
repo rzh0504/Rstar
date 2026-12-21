@@ -182,6 +182,7 @@ pub struct Settings {
     pub ui_font_size: f32,
     pub watchdog: bool,
     pub memory_limit: u32,
+    pub unified_delay: bool,
     pub autostart: bool,
     pub start_minimized: bool,
     pub close_to_tray: bool,
@@ -196,6 +197,7 @@ impl Default for Settings {
             ui_font_size: DEFAULT_UI_FONT_SIZE,
             watchdog: true,
             memory_limit: 48,
+            unified_delay: true,
             autostart: false,
             start_minimized: false,
             close_to_tray: true,
@@ -436,6 +438,7 @@ impl Rstar {
             allow_lan: self.core.status.allow_lan,
             watchdog: self.settings.watchdog,
             memory_limit_mb: self.settings.memory_limit,
+            unified_delay: self.settings.unified_delay,
             tun: self.core.status.tun,
         }
     }

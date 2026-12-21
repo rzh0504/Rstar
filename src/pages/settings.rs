@@ -214,6 +214,16 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 widgets::row_divider(ui);
                 if switch_row(
                     ui,
+                    &mut app.settings.unified_delay,
+                    true,
+                    "统一延迟",
+                    Some("测速时请求两次，消除连接握手等带来的节点延迟差异"),
+                ) {
+                    app.core.set_unified_delay(app.settings.unified_delay);
+                }
+                widgets::row_divider(ui);
+                if switch_row(
+                    ui,
                     &mut app.settings.watchdog,
                     true,
                     "内存看门狗",
