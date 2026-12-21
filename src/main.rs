@@ -1,6 +1,7 @@
 mod app;
+mod core;
 mod icon;
-mod mock;
+mod model;
 mod pages;
 mod store;
 mod theme;
@@ -10,7 +11,8 @@ use app::Rstar;
 use cpui::Options;
 
 fn main() -> Result<(), cpui::Error> {
-    let state = Rstar::new();
+    let mut state = Rstar::new();
+    state.start_core();
     let (light, dark) = state.themes();
     let mut options = Options::new("Rstar")
         .app_id("com.rstar.client")

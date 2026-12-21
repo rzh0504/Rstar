@@ -1,22 +1,19 @@
-use std::time::Instant;
-
 use cpui::{IconName, Ui};
 
 use crate::app::Rstar;
-use crate::mock::{LogLevel, fmt_traffic};
+use crate::model::{fmt_ago, fmt_bytes, fmt_interval};
 use crate::widgets;
 
 enum ProfileAction {
     Activate(u64),
     Update(u64),
     Delete(u64),
-    Edit,
     Copy(String),
 }
 
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
-    let now = Instant::now();
-    let any_updating = app.demo.any_updating(now);
+    let any_updating = app.core.profiles.iter().any(|p| p.updating);
+    let any_updatable = app.core.profiles.iter().any(|p| !p.url.is_empty());
     let mut action: Option<ProfileAction> = None;
 
     ui.scroll().fill().children(|ui| {
@@ -29,6 +26,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     .icon(IconName::Refresh)
                     .outline()
                     .loading(any_updating)
+                    .disabled(!any_updatable)
                     .clicked()
                 {
                     update_all = true;
@@ -43,8 +41,8 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 }
             });
             if update_all {
-                app.demo.update_all_profiles(now);
-                ui.toast("开始更新全部订阅（演示）");
+                app.core.update_all_profiles();
+                ui.toast("开始更新全部订阅");
             }
             if open_import {
                 app.profile_ui.import_name.clear();
@@ -53,7 +51,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 ui.open_dialog("import_profile");
             }
 
-            if app.demo.profiles.is_empty() {
+            if app.core.profiles.is_empty() {
                 ui.empty("还没有订阅")
                     .icon(IconName::FileConfig)
                     .description("点击右上角「导入订阅」，粘贴订阅链接开始使用。");
@@ -61,9 +59,9 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             }
 
             let t = ui.theme();
-            for profile in &app.demo.profiles {
+            for profile in &app.core.profiles {
                 let active = profile.active;
-                let updating = profile.updating(now);
+                let updating = profile.updating;
                 widgets::card_flat(
                     ui,
                     active.then_some(t.accent.alpha(0.5)),
@@ -89,23 +87,30 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                             ui.badge("使用中").primary();
                                         }
                                     });
-                                    ui.text(&profile.url)
+                                    let url_text = if profile.url.is_empty() {
+                                        "本地配置 · 无订阅链接"
+                                    } else {
+                                        profile.url.as_str()
+                                    };
+                                    ui.text(url_text)
                                         .text_sm()
                                         .mono()
                                         .muted()
                                         .truncate();
                                 });
                                 if !active
+                                    && !updating
                                     && ui.button("使用").small().outline().clicked()
                                 {
                                     action = Some(ProfileAction::Activate(profile.id));
                                 }
-                                if ui
-                                    .button("更新")
-                                    .small()
-                                    .icon(IconName::Refresh)
-                                    .loading(updating)
-                                    .clicked()
+                                if !profile.url.is_empty()
+                                    && ui
+                                        .button("更新")
+                                        .small()
+                                        .icon(IconName::Refresh)
+                                        .loading(updating)
+                                        .clicked()
                                 {
                                     action = Some(ProfileAction::Update(profile.id));
                                 }
@@ -118,18 +123,17 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                     .tooltip("更多操作")
                                     .response();
                                 ui.dropdown_menu(&more).children(|ui| {
-                                    if ui.menu_item("编辑").icon(IconName::Edit).clicked() {
-                                        action = Some(ProfileAction::Edit);
+                                    if !profile.url.is_empty() {
+                                        if ui
+                                            .menu_item("复制链接")
+                                            .icon(IconName::Copy)
+                                            .clicked()
+                                        {
+                                            action =
+                                                Some(ProfileAction::Copy(profile.url.clone()));
+                                        }
+                                        ui.menu_separator();
                                     }
-                                    if ui
-                                        .menu_item("复制链接")
-                                        .icon(IconName::Copy)
-                                        .clicked()
-                                    {
-                                        action =
-                                            Some(ProfileAction::Copy(profile.url.clone()));
-                                    }
-                                    ui.menu_separator();
                                     if ui
                                         .menu_item("删除")
                                         .icon(IconName::Trash)
@@ -148,20 +152,24 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 ui.text(format!("节点 {}", profile.nodes))
                                     .text_sm()
                                     .muted();
-                                ui.text(format!("更新于 {}", profile.updated))
+                                ui.text(format!("更新于 {}", fmt_ago(profile.updated_secs)))
                                     .text_sm()
                                     .muted();
-                                ui.text(profile.interval).text_sm().muted();
+                                ui.text(fmt_interval(profile.interval_hours))
+                                    .text_sm()
+                                    .muted();
                                 ui.spacer();
                                 if profile.unlimited() {
                                     ui.text(format!(
-                                        "已用 {:.1} GB · 不限流量",
-                                        profile.used_gb
+                                        "已用 {} · 不限流量",
+                                        fmt_bytes(profile.used_bytes)
                                     ))
                                     .text_sm()
                                     .muted();
                                 } else {
-                                    let fraction = profile.used_gb / profile.total_gb;
+                                    let fraction = (profile.used_bytes as f64
+                                        / profile.total_bytes as f64)
+                                        .clamp(0.0, 1.0);
                                     ui.column().w(230.0).gap(5.0).children(|ui| {
                                         ui.row()
                                             .w_fill()
@@ -169,13 +177,13 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                             .children(|ui| {
                                                 ui.text(format!(
                                                     "已用 {}",
-                                                    fmt_traffic(profile.used_gb * 1024.0)
+                                                    fmt_bytes(profile.used_bytes)
                                                 ))
                                                 .text_sm()
                                                 .muted();
                                                 ui.text(format!(
-                                                    "共 {:.0} GB",
-                                                    profile.total_gb
+                                                    "共 {}",
+                                                    fmt_bytes(profile.total_bytes)
                                                 ))
                                                 .text_sm()
                                                 .muted();
@@ -184,7 +192,8 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                     });
                                 }
                             });
-                    });
+                    },
+                );
             }
         });
     });
@@ -194,27 +203,14 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     };
     match action {
         ProfileAction::Activate(id) => {
-            app.demo.activate_profile(id);
-            let name = app
-                .demo
-                .profiles
-                .iter()
-                .find(|p| p.id == id)
-                .map(|p| p.name.clone())
-                .unwrap_or_default();
-            app.demo
-                .push_log(LogLevel::Info, format!("profile activated: {name}"));
-            ui.toast(format!("已切换到订阅「{name}」（演示）"));
+            app.core.activate_profile(id);
         }
         ProfileAction::Update(id) => {
-            app.demo.update_profile(id, Instant::now());
+            app.core.update_profile(id);
         }
         ProfileAction::Delete(id) => {
             app.profile_ui.deleting = Some(id);
             ui.open_dialog("delete_profile");
-        }
-        ProfileAction::Edit => {
-            ui.toast("订阅编辑将在接入内核后提供（演示）");
         }
         ProfileAction::Copy(url) => {
             ui.copy_text(url);
@@ -272,17 +268,13 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
         let valid = url.starts_with("http://") || url.starts_with("https://");
         app.profile_ui.import_tried = true;
         if valid {
-            let name = if app.profile_ui.import_name.trim().is_empty() {
-                "新订阅".to_string()
-            } else {
-                app.profile_ui.import_name.trim().to_string()
-            };
+            let name = app.profile_ui.import_name.trim().to_string();
             app.profile_ui.import_name.clear();
             app.profile_ui.import_url.clear();
             app.profile_ui.import_tried = false;
-            app.demo.add_profile(name.clone(), url);
+            app.core.import_profile(name, url);
             ui.close_dialog("import_profile");
-            ui.toast(format!("已导入订阅「{name}」（演示）")).success();
+            ui.toast("正在导入订阅…");
         }
     }
     if cancel {
@@ -292,7 +284,7 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
 
     if let Some(id) = app.profile_ui.deleting {
         let name = app
-            .demo
+            .core
             .profiles
             .iter()
             .find(|p| p.id == id)
@@ -306,7 +298,7 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
             .danger()
             .confirmed();
         if confirmed {
-            app.demo.delete_profile(id);
+            app.core.delete_profile(id);
             app.profile_ui.deleting = None;
             ui.toast(format!("已删除订阅「{name}」"));
         } else if ui.dialog_dismissed("delete_profile") {

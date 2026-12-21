@@ -1,7 +1,7 @@
 use cpui::{Align, IconName, TableColumn, Ui};
 
 use crate::app::{NetFilter, Rstar};
-use crate::mock::{Net, fmt_bytes, fmt_duration};
+use crate::model::{Net, fmt_bytes, fmt_duration};
 use crate::widgets;
 
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
@@ -9,12 +9,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let query = app.conn_ui.query.trim().to_lowercase();
     let net_filter = app.conn_ui.net;
     let tcp = app
-        .demo
+        .core
         .connections
         .iter()
         .filter(|c| c.net == Net::Tcp)
         .count();
-    let total = app.demo.connections.len();
+    let total = app.core.connections.len();
     let udp = total - tcp;
 
     ui.column().fill().p(24.0).gap(14.0).children(|ui| {
@@ -67,17 +67,13 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             ui.container(empty).children(|ui| {
                 ui.empty("暂无活动连接")
                     .icon(IconName::ArrowLeftRight)
-                    .description("所有连接都已关闭，新的请求会在需要时重新建立。");
-                if ui.button("恢复演示数据").outline().small().clicked() {
-                    app.demo.reset_connections();
-                    ui.toast("已恢复演示连接");
-                }
+                    .description("新的请求会在产生流量时显示在这里。");
             });
             return;
         }
 
         let shown: Vec<usize> = app
-            .demo
+            .core
             .connections
             .iter()
             .enumerate()
@@ -111,15 +107,15 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         ];
 
         let mut selected = app.conn_ui.selected;
-        let mut close_id: Option<u64> = None;
-        let mut open_detail: Option<u64> = None;
+        let mut close_id: Option<String> = None;
+        let mut open_detail: Option<String> = None;
         let response = ui
             .table(&columns, shown.len())
             .h_fill()
             .row_height(36.0)
             .selected(&mut selected)
             .show(|row, i| {
-                let conn = &app.demo.connections[shown[i]];
+                let conn = &app.core.connections[shown[i]];
                 row.text(&conn.host);
                 row.text(conn.net.label()).text_sm().muted();
                 row.text(&conn.rule).text_sm().mono().muted();
@@ -140,18 +136,18 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         .tooltip("关闭连接")
                         .clicked()
                     {
-                        close_id = Some(conn.id);
+                        close_id = Some(conn.id.clone());
                     }
                 });
             });
         if let Some(row) = response.activated()
             && let Some(&idx) = shown.get(row)
         {
-            open_detail = Some(app.demo.connections[idx].id);
+            open_detail = Some(app.core.connections[idx].id.clone());
         }
         app.conn_ui.selected = selected;
         if let Some(id) = close_id {
-            app.demo.close_connection(id);
+            app.core.close_connection(&id);
             app.conn_ui.selected = None;
             ui.toast("已关闭连接");
         }
@@ -171,18 +167,18 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
         .danger()
         .confirmed();
     if confirmed {
-        let n = app.demo.connections.len();
-        app.demo.close_all_connections();
+        let n = app.core.connections.len();
+        app.core.close_all_connections();
         app.conn_ui.selected = None;
         ui.toast(format!("已关闭 {n} 个连接"));
     }
 
-    if let Some(id) = app.conn_ui.detail {
+    if let Some(id) = &app.conn_ui.detail {
         let found = app
-            .demo
+            .core
             .connections
             .iter()
-            .find(|c| c.id == id)
+            .find(|c| &c.id == id)
             .cloned();
         let mut close = false;
         let _ = ui.dialog("conn_detail").title("连接详情").children(|ui| {
@@ -192,7 +188,7 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
                         ui.description_list().children(|list| {
                             list.item("主机").text(&c.host);
                             list.item("目标地址").text(&c.dest);
-                            list.item("进程").text(c.process);
+                            list.item("进程").text(&c.process);
                             list.item("网络").text(c.net.label());
                             list.item("规则").text(&c.rule);
                             list.item("链路").text(&c.chain);

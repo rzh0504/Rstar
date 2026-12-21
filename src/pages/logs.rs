@@ -1,7 +1,7 @@
 use cpui::{IconName, Style, Ui};
 
 use crate::app::{LevelFilter, Rstar};
-use crate::mock::{LogLevel, LogLine};
+use crate::model::{LogLevel, LogLine};
 use crate::widgets;
 
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
@@ -10,14 +10,14 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let level = app.log_ui.level;
 
     ui.column().fill().p(24.0).gap(14.0).children(|ui| {
-        widgets::page_header(ui, "日志", "内核运行日志 · 演示数据", |ui| {
+        widgets::page_header(ui, "日志", "内核运行日志", |ui| {
             if ui
                 .button("清空日志")
                 .icon(IconName::Trash)
                 .outline()
                 .clicked()
             {
-                app.demo.logs.clear();
+                app.core.logs.clear();
                 ui.toast("日志已清空");
             }
         });
@@ -43,7 +43,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         });
 
         let shown: Vec<&LogLine> = app
-            .demo
+            .core
             .logs
             .iter()
             .filter(|line| {

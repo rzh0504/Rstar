@@ -1,7 +1,7 @@
 use cpui::{Align, IconName, SortDirection, TableColumn, Ui};
 
 use crate::app::Rstar;
-use crate::mock::fmt_hits;
+use crate::model::fmt_hits;
 use crate::widgets;
 
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
@@ -9,7 +9,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         widgets::page_header(
             ui,
             "规则",
-            &format!("共 {} 条规则，按顺序匹配 · 演示数据", app.demo.rules.len()),
+            &format!("共 {} 条规则，按顺序匹配", app.core.rules.len()),
             |ui| {
                 if ui
                     .button("重新加载")
@@ -17,7 +17,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     .outline()
                     .clicked()
                 {
-                    ui.toast("规则已重新加载（演示）");
+                    app.core.reload();
                 }
             },
         );
@@ -32,12 +32,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         });
 
         let query = app.rule_ui.query.trim().to_lowercase();
-        let mut shown: Vec<usize> = (0..app.demo.rules.len())
+        let mut shown: Vec<usize> = (0..app.core.rules.len())
             .filter(|&i| {
                 if query.is_empty() {
                     return true;
                 }
-                let rule = &app.demo.rules[i];
+                let rule = &app.core.rules[i];
                 rule.kind.to_lowercase().contains(&query)
                     || rule.payload.to_lowercase().contains(&query)
                     || rule.target.to_lowercase().contains(&query)
@@ -45,7 +45,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             .collect();
         if let Some(sort) = app.rule_ui.sort {
             shown.sort_by(|&a, &b| {
-                let (ra, rb) = (&app.demo.rules[a], &app.demo.rules[b]);
+                let (ra, rb) = (&app.core.rules[a], &app.core.rules[b]);
                 let ord = match sort.column {
                     1 => ra.kind.cmp(&rb.kind),
                     3 => ra.target.cmp(&rb.target),
@@ -60,9 +60,15 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         }
 
         if shown.is_empty() {
-            ui.empty("没有匹配的规则")
-                .icon(IconName::Search)
-                .description("换个关键词试试，或者清空搜索框。");
+            if app.core.rules.is_empty() {
+                ui.empty("暂无规则")
+                    .icon(IconName::ListOrdered)
+                    .description("配置文件中的规则会显示在这里。");
+            } else {
+                ui.empty("没有匹配的规则")
+                    .icon(IconName::Search)
+                    .description("换个关键词试试，或者清空搜索框。");
+            }
             return;
         }
 
@@ -84,7 +90,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             .sort(&mut app.rule_ui.sort)
             .show(|row, i| {
                 let idx = shown[i];
-                let rule = &app.demo.rules[idx];
+                let rule = &app.core.rules[idx];
                 row.text(format!("#{}", idx + 1)).text_sm().mono().muted();
                 row.text(&rule.kind).text_sm().mono();
                 row.text(&rule.payload).text_sm().mono();

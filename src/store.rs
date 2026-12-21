@@ -8,7 +8,7 @@ use cpui::Appearance;
 use crate::app::Rstar;
 use crate::theme;
 
-fn config_dir() -> PathBuf {
+pub fn config_dir() -> PathBuf {
     if cfg!(windows)
         && let Ok(appdata) = std::env::var("APPDATA")
         && !appdata.is_empty()
@@ -55,7 +55,7 @@ pub fn serialize(app: &Rstar) -> String {
     let dark = theme::DARK_SCHEMES
         .get(app.dark_scheme)
         .map_or("winc-night", |s| s.id);
-    let core = &app.demo.core;
+    let core = &app.core.status;
     let s = &app.settings;
     format!(
         "appearance={appearance}\n\
@@ -134,22 +134,22 @@ pub fn apply(app: &mut Rstar, text: &str) {
                 if let Ok(v) = value.parse::<u32>()
                     && (1024..=65535).contains(&v)
                 {
-                    app.demo.core.mixed_port = v;
+                    app.core.status.mixed_port = v;
                 }
             }
             "allow_lan" => {
                 if let Some(v) = parse_bool(value) {
-                    app.demo.core.allow_lan = v;
+                    app.core.status.allow_lan = v;
                 }
             }
             "system_proxy" => {
                 if let Some(v) = parse_bool(value) {
-                    app.demo.core.system_proxy = v;
+                    app.core.status.system_proxy = v;
                 }
             }
             "tun" => {
                 if let Some(v) = parse_bool(value) {
-                    app.demo.core.tun = v;
+                    app.core.status.tun = v;
                 }
             }
             "watchdog" => {
@@ -214,10 +214,10 @@ mod tests {
         source.settings.compact = true;
         source.settings.memory_limit = 96;
         source.settings.autostart = true;
-        source.demo.core.mixed_port = 7899;
-        source.demo.core.tun = true;
-        source.demo.core.allow_lan = true;
-        source.demo.core.system_proxy = false;
+        source.core.status.mixed_port = 7899;
+        source.core.status.tun = true;
+        source.core.status.allow_lan = true;
+        source.core.status.system_proxy = false;
         let text = serialize(&source);
 
         let mut target = Rstar::new();
@@ -227,7 +227,7 @@ mod tests {
         target.settings.ui_font_size = 14.0;
         target.settings.compact = false;
         target.settings.memory_limit = 48;
-        target.demo.core.mixed_port = 7890;
+        target.core.status.mixed_port = 7890;
         apply(&mut target, &text);
 
         assert_eq!(target.appearance, Appearance::Dark);
@@ -238,10 +238,10 @@ mod tests {
         assert!(target.settings.compact);
         assert_eq!(target.settings.memory_limit, 96);
         assert!(target.settings.autostart);
-        assert_eq!(target.demo.core.mixed_port, 7899);
-        assert!(target.demo.core.tun);
-        assert!(target.demo.core.allow_lan);
-        assert!(!target.demo.core.system_proxy);
+        assert_eq!(target.core.status.mixed_port, 7899);
+        assert!(target.core.status.tun);
+        assert!(target.core.status.allow_lan);
+        assert!(!target.core.status.system_proxy);
     }
 
     #[test]
@@ -253,8 +253,8 @@ mod tests {
             "# comment\nlight_scheme=missing\nmixed_port=70000\ntun=maybe\nui_font_size=99\nunknown=1\n",
         );
         assert_eq!(app.light_scheme, 1);
-        assert_eq!(app.demo.core.mixed_port, 7890);
-        assert!(!app.demo.core.tun);
+        assert_eq!(app.core.status.mixed_port, 7890);
+        assert!(!app.core.status.tun);
         assert_eq!(app.settings.ui_font_size, crate::app::DEFAULT_UI_FONT_SIZE);
     }
 }

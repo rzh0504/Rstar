@@ -5,7 +5,7 @@ use cpui::{
     Path, Rect, Response, Sizing, StrokeStyle, Style, Theme, Ui, Widget,
 };
 
-use crate::mock::fmt_speed;
+use crate::model::fmt_speed;
 
 /// Tinted, borderless block fill used for cards and groups.
 pub fn soft_bg(t: &Theme) -> Color {

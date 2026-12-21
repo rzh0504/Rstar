@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use cpui::{App, Appearance, Color, Edges, FontSpec, IconName, Sort, Style, Theme, Ui};
 
-use crate::mock::{Demo, DemoEvent, LogLevel, Net};
+use crate::core::{Core, CoreOptions, NoticeKind};
+use crate::model::{LogLevel, Net};
 use crate::pages;
 use crate::store;
 use crate::theme;
@@ -103,7 +104,7 @@ pub struct ConnUi {
     pub query: String,
     pub net: NetFilter,
     pub selected: Option<usize>,
-    pub detail: Option<u64>,
+    pub detail: Option<String>,
 }
 
 pub struct RuleUi {
@@ -188,7 +189,7 @@ pub fn font_spec(value: &str) -> Option<FontSpec> {
 
 pub struct Rstar {
     pub page: Page,
-    pub demo: Demo,
+    pub core: Core,
     pub settings: Settings,
     pub appearance: Appearance,
     pub light_scheme: usize,
@@ -201,8 +202,6 @@ pub struct Rstar {
     pub font_families: Vec<String>,
     font_rx: Option<Receiver<Vec<String>>>,
     font_requested: bool,
-    last_tick: Instant,
-    repaint_at: Option<Instant>,
     last_saved: String,
 }
 
@@ -210,7 +209,7 @@ impl Rstar {
     pub fn new() -> Rstar {
         let mut app = Rstar {
             page: Page::Dashboard,
-            demo: Demo::new(),
+            core: Core::new(),
             settings: Settings::default(),
             appearance: Appearance::System,
             light_scheme: 0,
@@ -223,13 +222,23 @@ impl Rstar {
             font_families: Vec::new(),
             font_rx: None,
             font_requested: false,
-            last_tick: Instant::now(),
-            repaint_at: None,
             last_saved: String::new(),
         };
         store::load(&mut app);
         app.last_saved = store::serialize(&app);
         app
+    }
+
+    /// Starts the Concord sidecar using the saved preferences.
+    pub fn start_core(&mut self) {
+        let opts = CoreOptions {
+            mixed_port: self.core.status.mixed_port,
+            allow_lan: self.core.status.allow_lan,
+            watchdog: self.settings.watchdog,
+            memory_limit_mb: self.settings.memory_limit,
+            tun: self.core.status.tun,
+        };
+        self.core.start(opts);
     }
 
     pub fn light_theme(&self) -> Theme {
@@ -327,7 +336,7 @@ impl Rstar {
     }
 
     fn sidebar(&mut self, ui: &mut Ui<'_>, radii: [f32; 4]) {
-        let conn_count = self.demo.connections.len();
+        let conn_count = self.core.connections.len();
         let t = ui.theme();
         let scheme = self.active_scheme(&t);
         let local = theme::sidebar_theme(scheme, t);
@@ -376,11 +385,21 @@ impl Rstar {
 
     fn sidebar_footer(&mut self, ui: &mut Ui<'_>) {
         let t = ui.theme();
-        let running = self.demo.core.running;
+        let running = self.core.status.running;
         let status_color = if running { t.success } else { t.muted_foreground };
-        let memory = self.demo.memory_mb;
-        let mode = self.demo.core.mode;
-        let version = self.demo.core.version;
+        let memory = self.core.memory_mb;
+        let mode = self.core.status.mode;
+        let version = self.core.status.version.clone();
+        let detail = if running {
+            format!("Concord {version} · {}模式", mode.label())
+        } else {
+            "Concord 未连接".to_string()
+        };
+        let memory_text = if running {
+            format!("{memory:.1} MB")
+        } else {
+            "—".to_string()
+        };
         ui.column().w_fill().gap(6.0).children(|ui| {
             ui.separator();
             ui.column().w_fill().px(8.0).pt(2.0).gap(4.0).children(|ui| {
@@ -390,18 +409,16 @@ impl Rstar {
                     .gap(8.0)
                     .children(|ui| {
                         widgets::status_dot(ui, status_color, 7.0);
-                        ui.text(if running { "内核运行中" } else { "内核已停止" })
+                        ui.text(if running { "内核运行中" } else { "内核未连接" })
                             .text_sm()
                             .font_medium();
                         ui.spacer();
-                        ui.text(format!("{memory:.1} MB"))
+                        ui.text(memory_text)
                             .text_sm()
                             .muted()
                             .tabular_nums(true);
                     });
-                ui.text(format!("Concord {version} · {}模式", mode.label()))
-                    .text_sm()
-                    .muted();
+                ui.text(detail).text_sm().muted();
             });
         });
     }
@@ -409,32 +426,22 @@ impl Rstar {
 
 impl App for Rstar {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        let now = Instant::now();
-        if now.duration_since(self.last_tick) >= Duration::from_millis(750) {
-            self.last_tick = now;
-            for event in self.demo.tick(now) {
-                match event {
-                    DemoEvent::TestDone(name) => {
-                        ui.toast(format!("「{name}」测速完成"));
-                    }
-                    DemoEvent::ProfileUpdated(name) => {
-                        ui.toast(format!("订阅「{name}」已更新")).success();
-                    }
+        self.core.attach_waker(ui.waker());
+        for notice in self.core.process() {
+            match notice.kind {
+                NoticeKind::Info => {
+                    ui.toast(notice.message);
+                }
+                NoticeKind::Success => {
+                    ui.toast(notice.message).success();
+                }
+                NoticeKind::Error => {
+                    ui.toast(notice.message).danger();
                 }
             }
         }
-
-        if self.demo.core.running {
-            let busy = self.demo.busy(now);
-            let delay = Duration::from_millis(if busy { 110 } else { 700 });
-            let target = now + delay;
-            if self
-                .repaint_at
-                .is_none_or(|at| at <= now || at > target + Duration::from_millis(80))
-            {
-                ui.request_repaint_after(delay);
-                self.repaint_at = Some(target);
-            }
+        if self.core.status.running {
+            ui.request_repaint_after(Duration::from_secs(1));
         }
 
         let t = ui.theme();

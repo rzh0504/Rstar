@@ -1,0 +1,1529 @@
+//! Concord core sidecar and the live data bridge (Clash REST + WebSocket).
+
+pub mod http;
+pub mod profiles;
+mod ws;
+
+use std::collections::HashSet;
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStderr, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use cpui::Waker;
+use serde_json::Value;
+
+use self::http::Api;
+use crate::model::*;
+
+const TEST_URL: &str = "http://www.gstatic.com/generate_204";
+const TEST_TIMEOUT_MS: u32 = 5000;
+const BUILTIN_PROXIES: [&str; 6] = [
+    "DIRECT",
+    "REJECT",
+    "REJECT-DROP",
+    "COMPATIBLE",
+    "PASS",
+    "PASS-RULE",
+];
+
+pub struct CoreOptions {
+    pub mixed_port: u32,
+    pub allow_lan: bool,
+    pub watchdog: bool,
+    pub memory_limit_mb: u32,
+    pub tun: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum NoticeKind {
+    Info,
+    Success,
+    Error,
+}
+
+pub struct Notice {
+    pub message: String,
+    pub kind: NoticeKind,
+}
+
+struct Shared {
+    api: Api,
+    bin: PathBuf,
+    paths: profiles::Paths,
+    tx: Sender<Event>,
+    waker: Mutex<Option<Waker>>,
+    stop: Arc<AtomicBool>,
+    runtime: Mutex<profiles::RuntimeConfig>,
+    child: Mutex<Option<Child>>,
+}
+
+impl Shared {
+    fn emit(&self, event: Event) {
+        let _ = self.tx.send(event);
+        if let Ok(guard) = self.waker.lock()
+            && let Some(waker) = guard.as_ref()
+        {
+            waker.wake();
+        }
+    }
+
+    fn runtime(&self) -> profiles::RuntimeConfig {
+        match self.runtime.lock() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    fn update_runtime(&self, f: impl FnOnce(&mut profiles::RuntimeConfig)) {
+        match self.runtime.lock() {
+            Ok(mut guard) => f(&mut guard),
+            Err(poisoned) => f(&mut poisoned.into_inner()),
+        }
+    }
+}
+
+struct ConfigView {
+    mode: Mode,
+    mixed_port: u32,
+    allow_lan: bool,
+    tun: bool,
+}
+
+struct ProfileUpdate {
+    updated_secs: u64,
+    nodes: u32,
+    used_bytes: u64,
+    total_bytes: u64,
+    interval_hours: Option<u32>,
+    apply_error: Option<String>,
+}
+
+struct Downloaded {
+    updated_secs: u64,
+    nodes: u32,
+    used_bytes: u64,
+    total_bytes: u64,
+    interval_hours: Option<u32>,
+    title: Option<String>,
+    apply_error: Option<String>,
+}
+
+enum Event {
+    Online {
+        version: String,
+    },
+    Offline {
+        reason: String,
+    },
+    Configs(ConfigView),
+    Proxies {
+        groups: Vec<ProxyGroup>,
+        nodes: u32,
+    },
+    Rules(Vec<RuleEntry>),
+    Connections {
+        items: Vec<Connection>,
+        memory_bytes: u64,
+    },
+    Traffic {
+        up_kb: f32,
+        down_kb: f32,
+    },
+    Log(LogLine),
+    Toast {
+        message: String,
+        kind: NoticeKind,
+    },
+    TestDone {
+        group: String,
+        result: Result<Vec<(String, Option<u32>)>, String>,
+    },
+    ProfileUpdated {
+        id: u64,
+        remove_on_fail: bool,
+        name_override: Option<String>,
+        result: Result<ProfileUpdate, String>,
+    },
+    ProfileActivated {
+        id: u64,
+        result: Result<(), String>,
+    },
+}
+
+pub struct Core {
+    pub status: CoreStatus,
+    pub groups: Vec<ProxyGroup>,
+    pub profiles: Vec<Profile>,
+    pub connections: Vec<Connection>,
+    pub rules: Vec<RuleEntry>,
+    pub logs: Vec<LogLine>,
+    pub down_hist: Vec<f32>,
+    pub up_hist: Vec<f32>,
+    pub down_speed: f32,
+    pub up_speed: f32,
+    pub today_down_mb: f64,
+    pub today_up_mb: f64,
+    pub memory_mb: f32,
+    pub testing: HashSet<String>,
+    shared: Option<Arc<Shared>>,
+    rx: Option<Receiver<Event>>,
+    paths: profiles::Paths,
+    waker_set: bool,
+}
+
+impl Default for Core {
+    fn default() -> Self {
+        Core::new()
+    }
+}
+
+impl Core {
+    pub fn new() -> Core {
+        Core {
+            status: CoreStatus::default(),
+            groups: Vec::new(),
+            profiles: Vec::new(),
+            connections: Vec::new(),
+            rules: Vec::new(),
+            logs: Vec::new(),
+            down_hist: vec![0.0; HISTORY],
+            up_hist: vec![0.0; HISTORY],
+            down_speed: 0.0,
+            up_speed: 0.0,
+            today_down_mb: 0.0,
+            today_up_mb: 0.0,
+            memory_mb: 0.0,
+            testing: HashSet::new(),
+            shared: None,
+            rx: None,
+            paths: profiles::Paths::new(),
+            waker_set: false,
+        }
+    }
+
+    /// Spawns the Concord sidecar and starts the API bridge threads.
+    pub fn start(&mut self, opts: CoreOptions) {
+        let (tx, rx) = channel::<Event>();
+        self.paths = profiles::Paths::new();
+        self.profiles = profiles::ensure_loaded(&self.paths);
+        self.status.mixed_port = opts.mixed_port;
+        self.status.allow_lan = opts.allow_lan;
+        self.status.tun = opts.tun;
+
+        let Some(bin) = find_concord() else {
+            let _ = tx.send(Event::Toast {
+                message: "未找到 Concord 内核（concord.exe），请将其放在程序同目录或 bin 目录".into(),
+                kind: NoticeKind::Error,
+            });
+            let _ = tx.send(Event::Offline {
+                reason: String::new(),
+            });
+            self.rx = Some(rx);
+            return;
+        };
+
+        let active_id = self
+            .profiles
+            .iter()
+            .find(|p| p.active)
+            .map(|p| p.id)
+            .unwrap_or(1);
+        let port = free_port();
+        let secret = random_secret();
+        let runtime = profiles::RuntimeConfig {
+            mixed_port: opts.mixed_port,
+            allow_lan: opts.allow_lan,
+            watchdog: opts.watchdog,
+            memory_limit_mb: opts.memory_limit_mb,
+            controller_port: port,
+            secret: secret.clone(),
+            active_id,
+            tun: opts.tun,
+        };
+        let profile_yaml = fs::read_to_string(self.paths.profile_file(active_id))
+            .unwrap_or_else(|_| profiles::DEFAULT_PROFILE_YAML.to_string());
+        let config_text = profiles::build_core_config(&profile_yaml, &runtime);
+        let _ = fs::create_dir_all(&self.paths.core_home);
+        if let Err(e) = fs::write(self.paths.core_config(), &config_text) {
+            let _ = tx.send(Event::Toast {
+                message: format!("写入内核配置失败：{e}"),
+                kind: NoticeKind::Error,
+            });
+            let _ = tx.send(Event::Offline {
+                reason: String::new(),
+            });
+            self.rx = Some(rx);
+            return;
+        }
+
+        let mut cmd = Command::new(&bin);
+        cmd.arg("run")
+            .arg("-d")
+            .arg(&self.paths.core_home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let stderr = child.stderr.take();
+                let shared = Arc::new(Shared {
+                    api: Api { port, secret },
+                    bin,
+                    paths: self.paths.clone(),
+                    tx,
+                    waker: Mutex::new(None),
+                    stop: Arc::new(AtomicBool::new(false)),
+                    runtime: Mutex::new(runtime),
+                    child: Mutex::new(Some(child)),
+                });
+                if let Some(stderr) = stderr {
+                    spawn_stderr_thread(stderr, shared.clone());
+                }
+                spawn_ws_threads(&shared);
+                spawn_poller(shared.clone());
+                spawn_monitor(shared.clone());
+                self.shared = Some(shared);
+                self.rx = Some(rx);
+            }
+            Err(e) => {
+                let _ = tx.send(Event::Toast {
+                    message: format!("启动 Concord 内核失败：{e}"),
+                    kind: NoticeKind::Error,
+                });
+                let _ = tx.send(Event::Offline {
+                    reason: String::new(),
+                });
+                self.rx = Some(rx);
+            }
+        }
+    }
+
+    pub fn attach_waker(&mut self, waker: Waker) {
+        if self.waker_set {
+            return;
+        }
+        if let Some(shared) = &self.shared {
+            if let Ok(mut guard) = shared.waker.lock() {
+                *guard = Some(waker);
+            }
+            self.waker_set = true;
+        }
+    }
+
+    /// Applies queued events from the core bridge and returns user-facing notices.
+    pub fn process(&mut self) -> Vec<Notice> {
+        let mut notices = Vec::new();
+        let Some(rx) = &self.rx else {
+            return notices;
+        };
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        let mut profiles_dirty = false;
+        for event in events {
+            match event {
+                Event::Online { version } => {
+                    self.status.running = true;
+                    self.status.version = version;
+                }
+                Event::Offline { reason } => {
+                    self.status.running = false;
+                    self.testing.clear();
+                    self.connections.clear();
+                    self.down_speed = 0.0;
+                    self.up_speed = 0.0;
+                    if !reason.is_empty() {
+                        notices.push(Notice {
+                            message: reason,
+                            kind: NoticeKind::Error,
+                        });
+                    }
+                }
+                Event::Configs(cfg) => {
+                    self.status.mode = cfg.mode;
+                    self.status.mixed_port = cfg.mixed_port;
+                    self.status.allow_lan = cfg.allow_lan;
+                    self.status.tun = cfg.tun;
+                }
+                Event::Proxies { groups, nodes } => {
+                    self.groups = groups;
+                    if let Some(active) = self.profiles.iter_mut().find(|p| p.active)
+                        && active.nodes != nodes
+                    {
+                        active.nodes = nodes;
+                        profiles_dirty = true;
+                    }
+                }
+                Event::Rules(rules) => self.rules = rules,
+                Event::Connections {
+                    items,
+                    memory_bytes,
+                } => {
+                    self.connections = items;
+                    if memory_bytes > 0 {
+                        self.memory_mb = memory_bytes as f32 / (1024.0 * 1024.0);
+                    }
+                }
+                Event::Traffic { up_kb, down_kb } => {
+                    self.up_speed = up_kb;
+                    self.down_speed = down_kb;
+                    self.today_up_mb += f64::from(up_kb) / 1024.0;
+                    self.today_down_mb += f64::from(down_kb) / 1024.0;
+                    self.down_hist.push(down_kb);
+                    self.up_hist.push(up_kb);
+                    if self.down_hist.len() > HISTORY {
+                        self.down_hist.remove(0);
+                        self.up_hist.remove(0);
+                    }
+                }
+                Event::Log(line) => {
+                    self.logs.push(line);
+                    if self.logs.len() > 2000 {
+                        self.logs.remove(0);
+                    }
+                }
+                Event::Toast { message, kind } => notices.push(Notice { message, kind }),
+                Event::TestDone { group, result } => {
+                    self.testing.remove(&group);
+                    match result {
+                        Ok(delays) => {
+                            if let Some(g) = self.groups.iter_mut().find(|g| g.name == group) {
+                                for node in &mut g.nodes {
+                                    if let Some((_, delay)) =
+                                        delays.iter().find(|(name, _)| name == &node.name)
+                                    {
+                                        node.delay = *delay;
+                                    }
+                                }
+                            }
+                            notices.push(Notice {
+                                message: format!("「{group}」测速完成"),
+                                kind: NoticeKind::Info,
+                            });
+                        }
+                        Err(message) => {
+                            let timeout = message.to_ascii_lowercase().contains("timeout")
+                                || message.contains("超时");
+                            if timeout {
+                                if let Some(g) = self.groups.iter_mut().find(|g| g.name == group)
+                                {
+                                    for node in &mut g.nodes {
+                                        node.delay = None;
+                                    }
+                                }
+                                notices.push(Notice {
+                                    message: format!("「{group}」测速完成（全部超时）"),
+                                    kind: NoticeKind::Info,
+                                });
+                            } else {
+                                notices.push(Notice {
+                                    message: format!("「{group}」测速失败：{message}"),
+                                    kind: NoticeKind::Error,
+                                });
+                            }
+                        }
+                    }
+                }
+                Event::ProfileUpdated {
+                    id,
+                    remove_on_fail,
+                    name_override,
+                    result,
+                } => match result {
+                    Ok(upd) => {
+                        if let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) {
+                            profile.updating = false;
+                            profile.updated_secs = upd.updated_secs;
+                            profile.nodes = upd.nodes;
+                            profile.used_bytes = upd.used_bytes;
+                            profile.total_bytes = upd.total_bytes;
+                            if let Some(hours) = upd.interval_hours {
+                                profile.interval_hours = hours;
+                            }
+                            if let Some(name) = name_override
+                                && !name.trim().is_empty()
+                            {
+                                profile.name = name.trim().to_string();
+                            }
+                            profiles_dirty = true;
+                            let verb = if remove_on_fail { "已导入" } else { "已更新" };
+                            match upd.apply_error {
+                                Some(err) => notices.push(Notice {
+                                    message: format!(
+                                        "订阅「{}」已保存，但应用失败：{err}",
+                                        profile.name
+                                    ),
+                                    kind: NoticeKind::Error,
+                                }),
+                                None => notices.push(Notice {
+                                    message: format!("订阅「{}」{verb}", profile.name),
+                                    kind: NoticeKind::Success,
+                                }),
+                            }
+                        }
+                    }
+                    Err(message) => {
+                        let mut removed_name = None;
+                        if remove_on_fail {
+                            if let Some(pos) = self.profiles.iter().position(|p| p.id == id) {
+                                removed_name = Some(self.profiles.remove(pos).name);
+                                profiles_dirty = true;
+                            }
+                        } else if let Some(profile) =
+                            self.profiles.iter_mut().find(|p| p.id == id)
+                        {
+                            profile.updating = false;
+                            profiles_dirty = true;
+                        }
+                        let text = match removed_name {
+                            Some(name) => format!("导入订阅「{name}」失败：{message}"),
+                            None => format!("更新订阅失败：{message}"),
+                        };
+                        notices.push(Notice {
+                            message: text,
+                            kind: NoticeKind::Error,
+                        });
+                    }
+                },
+                Event::ProfileActivated { id, result } => match result {
+                    Ok(()) => {
+                        let mut name = String::new();
+                        for profile in &mut self.profiles {
+                            profile.active = profile.id == id;
+                            if profile.active {
+                                name = profile.name.clone();
+                            }
+                        }
+                        profiles_dirty = true;
+                        notices.push(Notice {
+                            message: format!("已切换到订阅「{name}」"),
+                            kind: NoticeKind::Info,
+                        });
+                    }
+                    Err(message) => notices.push(Notice {
+                        message: format!("切换订阅失败：{message}"),
+                        kind: NoticeKind::Error,
+                    }),
+                },
+            }
+        }
+        if profiles_dirty {
+            profiles::save(&self.paths, &self.profiles);
+        }
+        notices
+    }
+
+    fn spawn(&self, f: impl FnOnce(Arc<Shared>) + Send + 'static) {
+        if let Some(shared) = &self.shared {
+            let shared = shared.clone();
+            spawn_worker(move || f(shared));
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.status.mode = mode;
+        self.spawn(move |shared| {
+            let body = serde_json::json!({ "mode": mode.api() }).to_string();
+            match shared.api.patch_configs(&body) {
+                Ok(()) => refresh_now(&shared),
+                Err(e) => {
+                    shared.emit(Event::Toast {
+                        message: format!("切换模式失败：{e}"),
+                        kind: NoticeKind::Error,
+                    });
+                    refresh_configs(&shared);
+                }
+            }
+        });
+    }
+
+    pub fn select_proxy(&mut self, group: &str, node: &str) {
+        let group = group.to_string();
+        let node = node.to_string();
+        self.spawn(move |shared| {
+            if let Err(e) = shared.api.select_proxy(&group, &node) {
+                shared.emit(Event::Toast {
+                    message: format!("切换节点失败：{e}"),
+                    kind: NoticeKind::Error,
+                });
+            }
+            refresh_proxies(&shared);
+        });
+    }
+
+    pub fn test_group(&mut self, group: &str) {
+        if !self.testing.insert(group.to_string()) {
+            return;
+        }
+        let group = group.to_string();
+        self.spawn(move |shared| {
+            let result = shared
+                .api
+                .group_delay(&group, TEST_TIMEOUT_MS, TEST_URL)
+                .and_then(parse_delays);
+            shared.emit(Event::TestDone { group, result });
+        });
+    }
+
+    pub fn test_all(&mut self) {
+        let names: Vec<String> = self
+            .groups
+            .iter()
+            .map(|g| g.name.clone())
+            .filter(|name| self.testing.insert(name.clone()))
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        self.spawn(move |shared| {
+            for group in names {
+                let result = shared
+                    .api
+                    .group_delay(&group, TEST_TIMEOUT_MS, TEST_URL)
+                    .and_then(parse_delays);
+                shared.emit(Event::TestDone { group, result });
+            }
+        });
+    }
+
+    pub fn close_connection(&mut self, id: &str) {
+        if let Some(pos) = self.connections.iter().position(|c| c.id == id) {
+            self.connections.remove(pos);
+        }
+        let id = id.to_string();
+        self.spawn(move |shared| {
+            if let Err(e) = shared.api.close_connection(&id) {
+                shared.emit(Event::Toast {
+                    message: format!("关闭连接失败：{e}"),
+                    kind: NoticeKind::Error,
+                });
+            }
+        });
+    }
+
+    pub fn close_all_connections(&mut self) {
+        self.connections.clear();
+        self.spawn(move |shared| {
+            if let Err(e) = shared.api.close_all_connections() {
+                shared.emit(Event::Toast {
+                    message: format!("关闭连接失败：{e}"),
+                    kind: NoticeKind::Error,
+                });
+            }
+        });
+    }
+
+    pub fn set_mixed_port(&mut self, port: u32) {
+        self.status.mixed_port = port;
+        self.spawn(move |shared| {
+            let body = serde_json::json!({ "mixed-port": port }).to_string();
+            match shared.api.patch_configs(&body) {
+                Ok(()) => {
+                    shared.update_runtime(|rt| rt.mixed_port = port);
+                    refresh_configs(&shared);
+                }
+                Err(e) => {
+                    shared.emit(Event::Toast {
+                        message: format!("修改混合端口失败：{e}"),
+                        kind: NoticeKind::Error,
+                    });
+                    refresh_configs(&shared);
+                }
+            }
+        });
+    }
+
+    pub fn set_allow_lan(&mut self, on: bool) {
+        self.status.allow_lan = on;
+        self.spawn(move |shared| {
+            let body = serde_json::json!({ "allow-lan": on }).to_string();
+            match shared.api.patch_configs(&body) {
+                Ok(()) => {
+                    shared.update_runtime(|rt| rt.allow_lan = on);
+                    refresh_configs(&shared);
+                }
+                Err(e) => {
+                    shared.emit(Event::Toast {
+                        message: format!("修改局域网设置失败：{e}"),
+                        kind: NoticeKind::Error,
+                    });
+                    refresh_configs(&shared);
+                }
+            }
+        });
+    }
+
+    pub fn set_tun(&mut self, on: bool) {
+        self.status.tun = on;
+        self.spawn(move |shared| {
+            let body = serde_json::json!({ "tun": { "enable": on } }).to_string();
+            match shared.api.patch_configs(&body) {
+                Ok(()) => {
+                    if on {
+                        thread::sleep(Duration::from_millis(400));
+                    }
+                    if let Ok(value) = shared.api.get("/configs") {
+                        let cfg = parse_configs(&value);
+                        let actual = cfg.tun;
+                        shared.emit(Event::Configs(cfg));
+                        shared.update_runtime(|rt| rt.tun = actual);
+                        if on && !actual {
+                            shared.emit(Event::Toast {
+                                message: "TUN 模式启动失败，可能需要管理员权限".into(),
+                                kind: NoticeKind::Error,
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    shared.emit(Event::Toast {
+                        message: format!("TUN 模式切换失败：{e}"),
+                        kind: NoticeKind::Error,
+                    });
+                    refresh_configs(&shared);
+                }
+            }
+        });
+    }
+
+    pub fn set_watchdog(&mut self, enabled: bool, limit_mb: u32) {
+        self.spawn(move |shared| {
+            shared.update_runtime(|rt| {
+                rt.watchdog = enabled;
+                rt.memory_limit_mb = limit_mb;
+            });
+            match reload_active(&shared) {
+                Ok(()) => {
+                    shared.emit(Event::Toast {
+                        message: "内核配置已重新加载".into(),
+                        kind: NoticeKind::Info,
+                    });
+                    refresh_now(&shared);
+                }
+                Err(e) => shared.emit(Event::Toast {
+                    message: format!("应用内核设置失败：{e}"),
+                    kind: NoticeKind::Error,
+                }),
+            }
+        });
+    }
+
+    pub fn reload(&mut self) {
+        self.spawn(move |shared| match reload_active(&shared) {
+            Ok(()) => {
+                shared.emit(Event::Toast {
+                    message: "配置已重新加载".into(),
+                    kind: NoticeKind::Info,
+                });
+                refresh_now(&shared);
+            }
+            Err(e) => shared.emit(Event::Toast {
+                message: format!("重新加载失败：{e}"),
+                kind: NoticeKind::Error,
+            }),
+        });
+    }
+
+    pub fn import_profile(&mut self, name: String, url: String) {
+        let Some(shared) = self.shared.clone() else {
+            return;
+        };
+        let url = url.trim().to_string();
+        if url.is_empty() {
+            return;
+        }
+        let id = self.profiles.iter().map(|p| p.id).max().unwrap_or(0) + 1;
+        let provided = name.trim().to_string();
+        let keep_name = !provided.is_empty();
+        let provisional = if keep_name {
+            provided
+        } else {
+            format!("{} 订阅", profiles::host_of(&url))
+        };
+        self.profiles.push(Profile {
+            id,
+            name: provisional,
+            url: url.clone(),
+            updated_secs: 0,
+            nodes: 0,
+            used_bytes: 0,
+            total_bytes: 0,
+            interval_hours: 24,
+            active: false,
+            updating: true,
+        });
+        spawn_worker(move || {
+            let result = download_into_profile(&shared, id, &url, false).map(|d| {
+                let name_override = if keep_name { None } else { d.title };
+                (
+                    ProfileUpdate {
+                        updated_secs: d.updated_secs,
+                        nodes: d.nodes,
+                        used_bytes: d.used_bytes,
+                        total_bytes: d.total_bytes,
+                        interval_hours: Some(d.interval_hours.unwrap_or(24)),
+                        apply_error: d.apply_error,
+                    },
+                    name_override,
+                )
+            });
+            let (result, name_override) = match result {
+                Ok((update, name_override)) => (Ok(update), name_override),
+                Err(e) => (Err(e), None),
+            };
+            shared.emit(Event::ProfileUpdated {
+                id,
+                remove_on_fail: true,
+                name_override,
+                result,
+            });
+        });
+    }
+
+    pub fn update_profile(&mut self, id: u64) {
+        let Some(shared) = self.shared.clone() else {
+            return;
+        };
+        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        if profile.url.trim().is_empty() || profile.updating {
+            return;
+        }
+        profile.updating = true;
+        let url = profile.url.clone();
+        spawn_worker(move || {
+            let result = download_into_profile(&shared, id, &url, true).map(|d| ProfileUpdate {
+                updated_secs: d.updated_secs,
+                nodes: d.nodes,
+                used_bytes: d.used_bytes,
+                total_bytes: d.total_bytes,
+                interval_hours: d.interval_hours,
+                apply_error: d.apply_error,
+            });
+            shared.emit(Event::ProfileUpdated {
+                id,
+                remove_on_fail: false,
+                name_override: None,
+                result,
+            });
+        });
+    }
+
+    pub fn update_all_profiles(&mut self) {
+        let Some(shared) = self.shared.clone() else {
+            return;
+        };
+        let mut tasks = Vec::new();
+        for profile in &mut self.profiles {
+            if !profile.url.trim().is_empty() && !profile.updating {
+                profile.updating = true;
+                tasks.push((profile.id, profile.url.clone()));
+            }
+        }
+        for (id, url) in tasks {
+            let shared = shared.clone();
+            spawn_worker(move || {
+                let result =
+                    download_into_profile(&shared, id, &url, true).map(|d| ProfileUpdate {
+                        updated_secs: d.updated_secs,
+                        nodes: d.nodes,
+                        used_bytes: d.used_bytes,
+                        total_bytes: d.total_bytes,
+                        interval_hours: d.interval_hours,
+                        apply_error: d.apply_error,
+                    });
+                shared.emit(Event::ProfileUpdated {
+                    id,
+                    remove_on_fail: false,
+                    name_override: None,
+                    result,
+                });
+            });
+        }
+    }
+
+    pub fn activate_profile(&mut self, id: u64) {
+        let Some(shared) = self.shared.clone() else {
+            return;
+        };
+        spawn_worker(move || {
+            let result = activate_profile_now(&shared, id);
+            let ok = result.is_ok();
+            shared.emit(Event::ProfileActivated { id, result });
+            if ok {
+                refresh_now(&shared);
+            }
+        });
+    }
+
+    pub fn delete_profile(&mut self, id: u64) {
+        let Some(pos) = self.profiles.iter().position(|p| p.id == id) else {
+            return;
+        };
+        let was_active = self.profiles[pos].active;
+        self.profiles.remove(pos);
+        let _ = fs::remove_file(self.paths.profile_file(id));
+        let mut next_active = None;
+        if was_active && let Some(next) = self.profiles.first_mut() {
+            next.active = true;
+            next_active = Some(next.id);
+        }
+        profiles::save(&self.paths, &self.profiles);
+        if let Some(next_id) = next_active {
+            let Some(shared) = self.shared.clone() else {
+                return;
+            };
+            spawn_worker(move || {
+                let result = activate_profile_now(&shared, next_id);
+                let ok = result.is_ok();
+                shared.emit(Event::ProfileActivated {
+                    id: next_id,
+                    result,
+                });
+                if ok {
+                    refresh_now(&shared);
+                }
+            });
+        }
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        if let Some(shared) = &self.shared {
+            shared.stop.store(true, Ordering::Relaxed);
+            if let Ok(mut guard) = shared.child.lock()
+                && let Some(mut child) = guard.take()
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}
+
+/// Spawns a bridge/worker thread with a smaller stack to keep the shell's footprint low.
+fn spawn_worker(f: impl FnOnce() + Send + 'static) {
+    let _ = thread::Builder::new().stack_size(256 * 1024).spawn(f);
+}
+
+fn find_concord() -> Option<PathBuf> {
+    let exe_name = if cfg!(windows) { "concord.exe" } else { "concord" };
+    if let Ok(path) = std::env::var("RSTAR_CONCORD") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let beside = dir.join(exe_name);
+        if beside.is_file() {
+            return Some(beside);
+        }
+        if let Some(root) = dir.parent().and_then(Path::parent) {
+            let candidate = root.join("bin").join(exe_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("bin")
+        .join(exe_name);
+    manifest.is_file().then_some(manifest)
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|listener| listener.local_addr())
+        .map(|addr| addr.port())
+        .unwrap_or(19090)
+}
+
+fn random_secret() -> String {
+    let mut state = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1)
+        ^ ((std::process::id() as u64) << 17);
+    let mut out = String::new();
+    for _ in 0..4 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        out.push_str(&format!("{:08x}", state as u32));
+    }
+    out
+}
+
+fn spawn_stderr_thread(stderr: ChildStderr, shared: Arc<Shared>) {
+    spawn_worker(move || {
+        let reader = BufReader::new(stderr);
+        for line in reader.lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let (level, message) = parse_log_line(&line);
+            shared.emit(Event::Log(LogLine {
+                time: local_hms(),
+                level,
+                message,
+            }));
+        }
+    });
+}
+
+fn parse_log_line(line: &str) -> (LogLevel, String) {
+    let trimmed = line.trim();
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some(end) = rest.find(']')
+    {
+        let tag = rest[..end].trim();
+        let message = rest[end + 1..].trim_start();
+        let level = match tag.to_ascii_uppercase().as_str() {
+            "DEBUG" | "TRACE" => Some(LogLevel::Debug),
+            "INFO" => Some(LogLevel::Info),
+            "WARN" | "WARNING" => Some(LogLevel::Warning),
+            "ERROR" | "FATAL" => Some(LogLevel::Error),
+            _ => None,
+        };
+        if let Some(level) = level {
+            return (level, message.to_string());
+        }
+    }
+    (LogLevel::Info, trimmed.to_string())
+}
+
+fn spawn_monitor(shared: Arc<Shared>) {
+    spawn_worker(move || {
+        loop {
+            thread::sleep(Duration::from_millis(400));
+            if shared.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let exited = {
+                let mut guard = match shared.child.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => break,
+                };
+                match guard.as_mut() {
+                    Some(child) => match child.try_wait() {
+                        Ok(Some(status)) => Some(format!("内核进程已退出（{status}）")),
+                        Ok(None) => None,
+                        Err(e) => Some(format!("内核进程状态异常：{e}")),
+                    },
+                    None => None,
+                }
+            };
+            if let Some(reason) = exited {
+                shared.stop.store(true, Ordering::Relaxed);
+                shared.emit(Event::Offline { reason });
+                break;
+            }
+        }
+    });
+}
+
+fn spawn_ws_threads(shared: &Arc<Shared>) {
+    let traffic_shared = shared.clone();
+    spawn_worker(move || {
+        let emit = traffic_shared.clone();
+        ws::stream(
+            traffic_shared.api.clone(),
+            "/traffic",
+            traffic_shared.stop.clone(),
+            move |text| {
+                if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                    let up = value.get("up").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    let down = value.get("down").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                    emit.emit(Event::Traffic {
+                        up_kb: up / 1024.0,
+                        down_kb: down / 1024.0,
+                    });
+                }
+            },
+        );
+    });
+    let conn_shared = shared.clone();
+    spawn_worker(move || {
+        let emit = conn_shared.clone();
+        ws::stream(
+            conn_shared.api.clone(),
+            "/connections",
+            conn_shared.stop.clone(),
+            move |text| {
+                if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                    let (items, memory) = parse_connections(&value);
+                    emit.emit(Event::Connections {
+                        items,
+                        memory_bytes: memory,
+                    });
+                }
+            },
+        );
+    });
+}
+
+fn spawn_poller(shared: Arc<Shared>) {
+    spawn_worker(move || {
+        let mut online = false;
+        while !shared.stop.load(Ordering::Relaxed) {
+            match fetch_bundle(&shared.api) {
+                Ok(mut bundle) => {
+                    if !online {
+                        online = true;
+                        let rt = shared.runtime();
+                        if rt.tun != bundle.configs.tun {
+                            let body =
+                                serde_json::json!({ "tun": { "enable": rt.tun } }).to_string();
+                            let _ = shared.api.patch_configs(&body);
+                            if let Ok(value) = shared.api.get("/configs") {
+                                bundle.configs = parse_configs(&value);
+                            }
+                        }
+                        shared.emit(Event::Online {
+                            version: bundle.version,
+                        });
+                    }
+                    shared.emit(Event::Configs(bundle.configs));
+                    shared.emit(Event::Proxies {
+                        groups: bundle.groups,
+                        nodes: bundle.nodes,
+                    });
+                    shared.emit(Event::Rules(bundle.rules));
+                    sleep_interruptible(&shared.stop, Duration::from_millis(2000));
+                }
+                Err(_) => {
+                    online = false;
+                    sleep_interruptible(&shared.stop, Duration::from_millis(300));
+                }
+            }
+        }
+    });
+}
+
+fn sleep_interruptible(stop: &AtomicBool, total: Duration) {
+    let step = Duration::from_millis(100);
+    let mut elapsed = Duration::ZERO;
+    while elapsed < total {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        thread::sleep(step);
+        elapsed += step;
+    }
+}
+
+struct Bundle {
+    version: String,
+    configs: ConfigView,
+    groups: Vec<ProxyGroup>,
+    nodes: u32,
+    rules: Vec<RuleEntry>,
+}
+
+fn fetch_bundle(api: &Api) -> Result<Bundle, String> {
+    let version = api.version()?;
+    let configs = parse_configs(&api.get("/configs")?);
+    let (groups, nodes) = parse_proxies(&api.get_proxies()?);
+    let rules = parse_rules(&api.get_rules()?);
+    Ok(Bundle {
+        version,
+        configs,
+        groups,
+        nodes,
+        rules,
+    })
+}
+
+fn refresh_now(shared: &Shared) {
+    refresh_configs(shared);
+    refresh_proxies(shared);
+    refresh_rules(shared);
+}
+
+fn refresh_configs(shared: &Shared) {
+    if let Ok(value) = shared.api.get("/configs") {
+        shared.emit(Event::Configs(parse_configs(&value)));
+    }
+}
+
+fn refresh_proxies(shared: &Shared) {
+    if let Ok(value) = shared.api.get_proxies() {
+        let (groups, nodes) = parse_proxies(&value);
+        shared.emit(Event::Proxies { groups, nodes });
+    }
+}
+
+fn refresh_rules(shared: &Shared) {
+    if let Ok(value) = shared.api.get_rules() {
+        shared.emit(Event::Rules(parse_rules(&value)));
+    }
+}
+
+fn parse_configs(value: &Value) -> ConfigView {
+    ConfigView {
+        mode: value
+            .get("mode")
+            .and_then(Value::as_str)
+            .and_then(Mode::from_api)
+            .unwrap_or(Mode::Rule),
+        mixed_port: value.get("mixed-port").and_then(Value::as_u64).unwrap_or(7890) as u32,
+        allow_lan: value.get("allow-lan").and_then(Value::as_bool).unwrap_or(false),
+        tun: value
+            .pointer("/tun/enable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    }
+}
+
+fn parse_proxies(value: &Value) -> (Vec<ProxyGroup>, u32) {
+    let Some(map) = value.get("proxies").and_then(Value::as_object) else {
+        return (Vec::new(), 0);
+    };
+    let history_delay = |name: &str| -> Option<u32> {
+        let history = map.get(name)?.get("history")?.as_array()?;
+        let delay = history.last()?.get("delay")?.as_u64()? as u32;
+        (delay > 0).then_some(delay)
+    };
+    let mut groups = Vec::new();
+    let mut nodes = HashSet::new();
+    for (name, entry) in map {
+        if let Some(all) = entry.get("all").and_then(Value::as_array) {
+            let hidden = entry.get("hidden").and_then(Value::as_bool).unwrap_or(false);
+            if hidden || name == "GLOBAL" {
+                continue;
+            }
+            let now = entry.get("now").and_then(Value::as_str).unwrap_or("");
+            let mut members = Vec::new();
+            let mut selected = 0usize;
+            for member in all.iter().filter_map(Value::as_str) {
+                let member_entry = map.get(member);
+                let proto = if member_entry.is_some_and(|m| m.get("all").is_some()) {
+                    "分组".to_string()
+                } else {
+                    proto_label(
+                        member_entry
+                            .and_then(|m| m.get("type"))
+                            .and_then(Value::as_str)
+                            .unwrap_or(""),
+                    )
+                };
+                members.push(ProxyNode {
+                    name: member.to_string(),
+                    proto,
+                    delay: history_delay(member),
+                });
+                if member == now {
+                    selected = members.len() - 1;
+                }
+            }
+            if members.is_empty() {
+                continue;
+            }
+            let kind = entry.get("type").and_then(Value::as_str).unwrap_or("");
+            groups.push(ProxyGroup {
+                name: name.clone(),
+                kind: GroupKind::from_api(kind),
+                nodes: members,
+                selected,
+            });
+        } else if !BUILTIN_PROXIES.contains(&name.as_str()) {
+            nodes.insert(name.clone());
+        }
+    }
+    (groups, nodes.len() as u32)
+}
+
+fn parse_rules(value: &Value) -> Vec<RuleEntry> {
+    let mut out = Vec::new();
+    let Some(items) = value.get("rules").and_then(Value::as_array) else {
+        return out;
+    };
+    for item in items {
+        let kind = rule_kind_label(item.get("type").and_then(Value::as_str).unwrap_or(""));
+        let payload = item.get("payload").and_then(Value::as_str).unwrap_or("");
+        let target = item.get("proxy").and_then(Value::as_str).unwrap_or("");
+        let hits = item
+            .pointer("/extra/hitCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(u64::from(u32::MAX)) as u32;
+        out.push(RuleEntry {
+            kind,
+            payload: if payload.is_empty() {
+                "—".into()
+            } else {
+                payload.to_string()
+            },
+            target: target.to_string(),
+            hits,
+        });
+    }
+    out
+}
+
+fn rule_kind_label(api: &str) -> String {
+    match api {
+        "Domain" => "DOMAIN".into(),
+        "DomainSuffix" => "DOMAIN-SUFFIX".into(),
+        "DomainKeyword" => "DOMAIN-KEYWORD".into(),
+        "DomainRegex" => "DOMAIN-REGEX".into(),
+        "GeoSite" => "GEOSITE".into(),
+        "GeoIP" => "GEOIP".into(),
+        "IPCIDR" => "IP-CIDR".into(),
+        "SrcIPCIDR" => "SRC-IP-CIDR".into(),
+        "ProcessName" | "Process" => "PROCESS-NAME".into(),
+        "Match" => "MATCH".into(),
+        "RuleSet" => "RULE-SET".into(),
+        other => {
+            let mut out = String::new();
+            for (i, ch) in other.chars().enumerate() {
+                if ch.is_ascii_uppercase() && i > 0 {
+                    out.push('-');
+                }
+                out.push(ch.to_ascii_uppercase());
+            }
+            out
+        }
+    }
+}
+
+fn parse_connections(value: &Value) -> (Vec<Connection>, u64) {
+    let memory = value.get("memory").and_then(Value::as_u64).unwrap_or(0);
+    let mut out = Vec::new();
+    let Some(items) = value.get("connections").and_then(Value::as_array) else {
+        return (out, memory);
+    };
+    for item in items {
+        let id = match item.get("id") {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Number(num)) => num.to_string(),
+            _ => continue,
+        };
+        let meta = item.get("metadata").cloned().unwrap_or(Value::Null);
+        let get = |key: &str| meta.get(key).and_then(Value::as_str).unwrap_or("");
+        let host_raw = get("host");
+        let sniff = get("sniffHost");
+        let dest_ip = get("destinationIP");
+        let dest_port = get("destinationPort");
+        let host = if !host_raw.is_empty() {
+            host_raw.to_string()
+        } else if !sniff.is_empty() {
+            sniff.to_string()
+        } else {
+            dest_ip.to_string()
+        };
+        let dest = if dest_port.is_empty() {
+            dest_ip.to_string()
+        } else {
+            format!("{dest_ip}:{dest_port}")
+        };
+        let net = Net::from_api(get("network"));
+        let rule_kind = rule_kind_label(item.get("rule").and_then(Value::as_str).unwrap_or(""));
+        let rule_payload = item.get("rulePayload").and_then(Value::as_str).unwrap_or("");
+        let rule = if rule_payload.is_empty() {
+            rule_kind
+        } else {
+            format!("{rule_kind},{rule_payload}")
+        };
+        let chains: Vec<&str> = item
+            .get("chains")
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let chain = if chains.is_empty() {
+            "—".into()
+        } else {
+            chains.iter().rev().copied().collect::<Vec<_>>().join(" → ")
+        };
+        let process = {
+            let name = get("process");
+            if !name.is_empty() {
+                name.to_string()
+            } else {
+                let path = get("processPath");
+                if path.is_empty() {
+                    "—".into()
+                } else {
+                    Path::new(path)
+                        .file_name()
+                        .map(|f| f.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.to_string())
+                }
+            }
+        };
+        let up = item.get("upload").and_then(Value::as_u64).unwrap_or(0);
+        let down = item.get("download").and_then(Value::as_u64).unwrap_or(0);
+        let start_secs = item
+            .get("start")
+            .and_then(Value::as_str)
+            .and_then(parse_rfc3339_secs)
+            .unwrap_or_else(now_unix);
+        out.push(Connection {
+            id,
+            host,
+            dest,
+            net,
+            rule,
+            chain,
+            process,
+            up,
+            down,
+            start_secs,
+        });
+    }
+    (out, memory)
+}
+
+fn parse_delays(value: Value) -> Result<Vec<(String, Option<u32>)>, String> {
+    if let Some(message) = value.get("message").and_then(Value::as_str) {
+        return Err(message.to_string());
+    }
+    let Some(map) = value.as_object() else {
+        return Err("测速响应格式异常".into());
+    };
+    Ok(map
+        .iter()
+        .map(|(name, delay)| {
+            let delay = delay.as_u64().unwrap_or(0) as u32;
+            (name.clone(), (delay > 0).then_some(delay))
+        })
+        .collect())
+}
+
+fn activate_profile_now(shared: &Shared, id: u64) -> Result<(), String> {
+    let file = shared.paths.profile_file(id);
+    let yaml = fs::read_to_string(&file).map_err(|_| "订阅配置文件不存在".to_string())?;
+    let previous = shared.runtime().active_id;
+    shared.update_runtime(|rt| rt.active_id = id);
+    if let Err(e) = apply_profile_yaml(shared, &yaml) {
+        shared.update_runtime(|rt| rt.active_id = previous);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn reload_active(shared: &Shared) -> Result<(), String> {
+    let rt = shared.runtime();
+    let yaml = fs::read_to_string(shared.paths.profile_file(rt.active_id))
+        .unwrap_or_else(|_| profiles::DEFAULT_PROFILE_YAML.to_string());
+    apply_profile_yaml(shared, &yaml)
+}
+
+fn apply_profile_yaml(shared: &Shared, yaml: &str) -> Result<(), String> {
+    let rt = shared.runtime();
+    let config = profiles::build_core_config(yaml, &rt);
+    let _ = fs::create_dir_all(&shared.paths.core_home);
+    let pending = shared.paths.pending_config();
+    fs::write(&pending, &config).map_err(|e| format!("写入配置失败：{e}"))?;
+    if let Err(e) = profiles::validate_profile(&shared.bin, &pending) {
+        let _ = fs::remove_file(&pending);
+        return Err(e);
+    }
+    fs::write(shared.paths.core_config(), &config).map_err(|e| format!("写入配置失败：{e}"))?;
+    let _ = fs::remove_file(&pending);
+    let path_text = shared.paths.core_config().to_string_lossy().replace('\\', "/");
+    let body = serde_json::json!({ "path": path_text }).to_string();
+    shared.api.put_configs(&body)?;
+    if rt.tun {
+        let body = serde_json::json!({ "tun": { "enable": true } }).to_string();
+        let _ = shared.api.patch_configs(&body);
+    }
+    Ok(())
+}
+
+fn download_into_profile(
+    shared: &Shared,
+    id: u64,
+    url: &str,
+    apply_if_active: bool,
+) -> Result<Downloaded, String> {
+    let dl = profiles::download(url, &shared.paths.core_home)?;
+    let _ = fs::create_dir_all(&shared.paths.profiles_dir);
+    let pending = shared.paths.core_home.join(format!("pending-{id}.yaml"));
+    fs::write(&pending, &dl.body).map_err(|e| format!("写入临时文件失败：{e}"))?;
+    let valid = profiles::validate_profile(&shared.bin, &pending);
+    let _ = fs::remove_file(&pending);
+    valid?;
+    let file = shared.paths.profile_file(id);
+    fs::write(&file, &dl.body).map_err(|e| format!("保存订阅文件失败：{e}"))?;
+    let mut apply_error = None;
+    if apply_if_active && shared.runtime().active_id == id
+        && let Err(e) = apply_profile_yaml(shared, &dl.body)
+    {
+        apply_error = Some(e);
+    }
+    if apply_if_active && shared.runtime().active_id == id && apply_error.is_none() {
+        refresh_now(shared);
+    }
+    Ok(Downloaded {
+        updated_secs: now_unix(),
+        nodes: profiles::count_proxies(&dl.body),
+        used_bytes: dl.used_bytes,
+        total_bytes: dl.total_bytes,
+        interval_hours: dl.interval_hours,
+        title: dl.name,
+        apply_error,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_stderr_log_levels() {
+        let (level, msg) = parse_log_line("[INFO] Mixed proxy listening at: 127.0.0.1:7890");
+        assert!(matches!(level, LogLevel::Info));
+        assert_eq!(msg, "Mixed proxy listening at: 127.0.0.1:7890");
+        let (level, _) = parse_log_line("[ERROR] Start TUN listening error");
+        assert!(matches!(level, LogLevel::Error));
+        let (level, msg) = parse_log_line("plain line");
+        assert!(matches!(level, LogLevel::Info));
+        assert_eq!(msg, "plain line");
+    }
+
+    #[test]
+    fn maps_proxy_groups_and_nodes() {
+        let value: Value = serde_json::from_str(
+            r#"{"proxies":{
+                "DIRECT":{"name":"DIRECT","type":"Direct","history":[]},
+                "hk":{"name":"hk","type":"Vless","history":[{"time":"t","delay":42}]},
+                "dead":{"name":"dead","type":"Shadowsocks","history":[{"time":"t","delay":0}]},
+                "GLOBAL":{"name":"GLOBAL","type":"Selector","now":"DIRECT","all":["DIRECT","hk"]},
+                "Proxy":{"name":"Proxy","type":"Selector","now":"hk","all":["hk","dead","DIRECT"]}
+            }}"#,
+        )
+        .unwrap();
+        let (groups, nodes) = parse_proxies(&value);
+        assert_eq!(nodes, 2);
+        assert_eq!(groups.len(), 1);
+        let group = &groups[0];
+        assert_eq!(group.name, "Proxy");
+        assert_eq!(group.selected, 0);
+        assert_eq!(group.nodes[0].proto, "VLESS");
+        assert_eq!(group.nodes[0].delay, Some(42));
+        assert_eq!(group.nodes[1].proto, "SS");
+        assert_eq!(group.nodes[1].delay, None);
+    }
+}

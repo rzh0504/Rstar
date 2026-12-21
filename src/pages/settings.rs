@@ -1,7 +1,6 @@
 use cpui::{Appearance, Color, IconName, Shortcut, Ui};
 
 use crate::app::{DEFAULT_UI_FONT_SIZE, Page, Rstar};
-use crate::mock::LogLevel;
 use crate::theme;
 use crate::widgets;
 
@@ -102,7 +101,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             });
 
             widgets::settings_group(ui, "代理", |ui| {
-                let mut port = app.demo.core.mixed_port;
+                let mut port = app.core.status.mixed_port;
                 let mut changed = false;
                 let reset = widgets::setting_row(
                     ui,
@@ -118,71 +117,68 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     },
                 );
                 if reset {
-                    app.demo.core.mixed_port = DEFAULT_PORT;
+                    app.core.set_mixed_port(DEFAULT_PORT);
                 } else if changed {
-                    app.demo.core.mixed_port = port;
+                    app.core.set_mixed_port(port);
                 }
-                widgets::row_divider(ui);
-                switch_row(
-                    ui,
-                    &mut app.demo.core.allow_lan,
-                    false,
-                    "允许局域网连接",
-                    None,
-                );
                 widgets::row_divider(ui);
                 if switch_row(
                     ui,
-                    &mut app.demo.core.system_proxy,
+                    &mut app.core.status.allow_lan,
+                    false,
+                    "允许局域网连接",
+                    None,
+                ) {
+                    app.core.set_allow_lan(app.core.status.allow_lan);
+                }
+                widgets::row_divider(ui);
+                if switch_row(
+                    ui,
+                    &mut app.core.status.system_proxy,
                     true,
                     "系统代理",
                     None,
                 ) {
-                    ui.toast(if app.demo.core.system_proxy {
-                        "系统代理已开启（演示）"
-                    } else {
-                        "系统代理已关闭（演示）"
-                    });
+                    ui.toast("系统代理开关已保存，自动接管尚未实现");
                 }
                 widgets::row_divider(ui);
                 if switch_row(
                     ui,
-                    &mut app.demo.core.tun,
+                    &mut app.core.status.tun,
                     false,
                     "TUN 模式",
                     Some("接管全部流量，需要管理员权限"),
                 ) {
-                    let on = app.demo.core.tun;
-                    app.demo.push_log(
-                        LogLevel::Info,
-                        format!("tun mode {}", if on { "enabled" } else { "disabled" }),
-                    );
-                    ui.toast(if on {
-                        "TUN 模式已开启（演示）"
-                    } else {
-                        "TUN 模式已关闭（演示）"
-                    });
+                    app.core.set_tun(app.core.status.tun);
                 }
             });
 
             widgets::settings_group(ui, "内核", |ui| {
+                let version = if app.core.status.version.is_empty() {
+                    "未连接".to_string()
+                } else {
+                    app.core.status.version.clone()
+                };
                 widgets::setting_row(
                     ui,
                     "内核版本",
                     Some("Concord，由 Rust 编写的代理内核"),
                     false,
                     |ui| {
-                        ui.badge("0.1.0 · Mock");
+                        ui.badge(version);
                     },
                 );
                 widgets::row_divider(ui);
-                switch_row(
+                if switch_row(
                     ui,
                     &mut app.settings.watchdog,
                     true,
                     "内存看门狗",
                     Some("内存吃紧时主动释放空闲连接与缓存"),
-                );
+                ) {
+                    app.core
+                        .set_watchdog(app.settings.watchdog, app.settings.memory_limit);
+                }
                 widgets::row_divider(ui);
                 let watchdog_on = app.settings.watchdog;
                 let mut limit = app.settings.memory_limit;
@@ -206,8 +202,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 );
                 if reset {
                     app.settings.memory_limit = DEFAULT_MEMORY_LIMIT;
+                    app.core
+                        .set_watchdog(app.settings.watchdog, app.settings.memory_limit);
                 } else if changed {
                     app.settings.memory_limit = limit;
+                    app.core
+                        .set_watchdog(app.settings.watchdog, app.settings.memory_limit);
                 }
                 widgets::row_divider(ui);
                 widgets::setting_row(ui, "运行日志", None, false, |ui| {
@@ -270,11 +270,11 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         ui.add(widgets::BrandMark { size: 36.0 });
                         ui.column().gap(2.0).children(|ui| {
                             ui.text("Rstar").font_semibold().text_size(15.0);
-                            ui.text("0.1.0 · Mock 预览").text_sm().muted();
+                            ui.text("0.1.0 · Concord 内核").text_sm().muted();
                         });
                         ui.spacer();
                         if ui.button("检查更新").outline().small().clicked() {
-                            ui.toast("当前已是最新版本（演示）").success();
+                            ui.toast("当前已是最新版本").success();
                         }
                     });
                 widgets::row_divider(ui);

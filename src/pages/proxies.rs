@@ -1,9 +1,7 @@
-use std::time::Instant;
-
 use cpui::{IconName, Ui};
 
 use crate::app::Rstar;
-use crate::mock::{GroupKind, LogLevel};
+use crate::model::GroupKind;
 use crate::widgets;
 
 fn group_icon(kind: GroupKind) -> IconName {
@@ -11,18 +9,19 @@ fn group_icon(kind: GroupKind) -> IconName {
         GroupKind::Selector => IconName::Layers,
         GroupKind::UrlTest => IconName::Zap,
         GroupKind::Fallback => IconName::ShieldCheck,
+        GroupKind::LoadBalance => IconName::ArrowLeftRight,
         GroupKind::Smart => IconName::Sparkle,
+        GroupKind::Other => IconName::Layers,
     }
 }
 
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
-    let now = Instant::now();
-    let any_testing = app.demo.any_testing(now);
+    let any_testing = !app.core.testing.is_empty();
     let query = app.proxy_ui.query.trim().to_lowercase();
     let searching = !query.is_empty();
     let t = ui.theme();
     let accent_line = app.accent_line(&t);
-    let mut test_group: Option<usize> = None;
+    let mut test_group: Option<String> = None;
     let mut picked: Option<(usize, usize)> = None;
     let mut toggle_group: Option<usize> = None;
     let mut test_all = false;
@@ -32,13 +31,14 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             widgets::page_header(
                 ui,
                 "代理",
-                "选择代理策略与节点，延迟数据为演示值",
+                "选择代理策略与节点，延迟数据来自实时测速",
                 |ui| {
                     if ui
                         .button("测速全部")
                         .icon(IconName::Refresh)
                         .ghost()
                         .loading(any_testing)
+                        .disabled(app.core.groups.is_empty())
                         .clicked()
                     {
                         test_all = true;
@@ -53,7 +53,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 .w(320.0);
 
             let mut shown_any = false;
-            for (gi, group) in app.demo.groups.iter().enumerate() {
+            for (gi, group) in app.core.groups.iter().enumerate() {
                 let group_matches =
                     !query.is_empty() && group.name.to_lowercase().contains(&query);
                 let matches: Vec<usize> = group
@@ -72,19 +72,17 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     continue;
                 }
                 shown_any = true;
-                let testing = group.testing(now);
-                let current = group.current();
-                let current_label = if testing {
-                    "测速中…".to_string()
-                } else {
-                    format!(
+                let testing = app.core.testing.contains(&group.name);
+                let current_label = match group.current() {
+                    Some(current) if !testing => format!(
                         "当前 {} · {}",
                         current.name,
                         current
                             .delay
                             .map(|d| format!("{d} ms"))
                             .unwrap_or_else(|| "超时".into())
-                    )
+                    ),
+                    _ => "测速中…".to_string(),
                 };
 
                 let open = searching || app.proxy_ui.expanded.contains(group.name.as_str());
@@ -132,7 +130,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                     .loading(testing)
                                     .clicked()
                                 {
-                                    test_group = Some(gi);
+                                    test_group = Some(group.name.clone());
                                 }
                             });
                         if open {
@@ -141,7 +139,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                     let node = &group.nodes[ni];
                                     let tile = ui.add(widgets::NodeTile {
                                         name: &node.name,
-                                        proto: node.proto,
+                                        proto: &node.proto,
                                         delay: node.delay,
                                         selected: group.selected == ni,
                                         testing,
@@ -157,34 +155,37 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             }
 
             if !shown_any {
-                ui.empty("没有匹配的节点")
-                    .icon(IconName::Search)
-                    .description("换个关键词试试，或清空搜索框查看全部分组。");
+                if app.core.groups.is_empty() {
+                    ui.empty("还没有代理组")
+                        .icon(IconName::Layers)
+                        .description("导入包含 proxy-groups 的订阅，或在配置文件中定义代理组。");
+                } else {
+                    ui.empty("没有匹配的节点")
+                        .icon(IconName::Search)
+                        .description("换个关键词试试，或清空搜索框查看全部分组。");
+                }
             }
         });
     });
 
     if test_all {
-        app.demo.test_all(now);
-        app.demo
-            .push_log(LogLevel::Info, "delay test started for all groups");
-        ui.toast("已开始测速全部节点（演示）");
+        app.core.test_all();
+        ui.toast("已开始测速全部节点");
     }
     if let Some(gi) = toggle_group {
-        let name = app.demo.groups[gi].name.clone();
+        let name = app.core.groups[gi].name.clone();
         if !app.proxy_ui.expanded.remove(&name) {
             app.proxy_ui.expanded.insert(name);
         }
     }
-    if let Some(gi) = test_group {
-        app.demo.test_group(gi, now);
+    if let Some(group) = test_group {
+        app.core.test_group(&group);
     }
     if let Some((gi, ni)) = picked {
-        let name = app.demo.groups[gi].nodes[ni].name.clone();
-        let group_name = app.demo.groups[gi].name.clone();
-        app.demo.groups[gi].selected = ni;
-        app.demo
-            .push_log(LogLevel::Info, format!("proxy \"{group_name}\" selected {name}"));
+        let name = app.core.groups[gi].nodes[ni].name.clone();
+        let group_name = app.core.groups[gi].name.clone();
+        app.core.groups[gi].selected = ni;
+        app.core.select_proxy(&group_name, &name);
         ui.toast(format!("已切换到「{name}」"));
     }
 }

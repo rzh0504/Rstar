@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 cpui = "0.4.3"
 cpui-render = "0.4.3"
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [profile.dev]
 opt-level = 1
