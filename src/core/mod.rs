@@ -65,6 +65,8 @@ struct Shared {
     config_lock: Mutex<()>,
     removed: Mutex<HashSet<u64>>,
     poll_active: Arc<AtomicBool>,
+    traffic_up_bytes: AtomicU64,
+    traffic_down_bytes: AtomicU64,
 }
 
 impl Shared {
@@ -154,10 +156,7 @@ enum Event {
         items: Vec<Connection>,
         memory_bytes: u64,
     },
-    Traffic {
-        up_kb: f32,
-        down_kb: f32,
-    },
+    Traffic,
     Log(LogLine),
     Toast {
         message: String,
@@ -332,6 +331,8 @@ impl Core {
                     config_lock: Mutex::new(()),
                     removed: Mutex::new(HashSet::new()),
                     poll_active: self.poll_active.clone(),
+                    traffic_up_bytes: AtomicU64::new(0),
+                    traffic_down_bytes: AtomicU64::new(0),
                 });
                 if let Some(stderr) = stderr {
                     spawn_stderr_thread(stderr, shared.clone());
@@ -379,6 +380,7 @@ impl Core {
     /// Applies queued events from the core bridge and returns user-facing notices.
     pub fn process(&mut self) -> Vec<Notice> {
         let mut notices = Vec::new();
+        self.drain_shared_traffic();
         let Some(rx) = &self.rx else {
             return notices;
         };
@@ -434,18 +436,7 @@ impl Core {
                         self.memory_mb = memory_bytes as f32 / (1024.0 * 1024.0);
                     }
                 }
-                Event::Traffic { up_kb, down_kb } => {
-                    let day = local_day_key();
-                    if day != self.today_day {
-                        self.today_day = day;
-                        self.today_up_mb = 0.0;
-                        self.today_down_mb = 0.0;
-                        self.save_traffic();
-                    }
-                    self.today_up_mb += f64::from(up_kb) / 1024.0;
-                    self.today_down_mb += f64::from(down_kb) / 1024.0;
-                    self.traffic_dirty = true;
-                }
+                Event::Traffic => {}
                 Event::Log(line) => {
                     self.logs.push_back(line);
                     if self.logs.len() > 2000 {
@@ -603,6 +594,27 @@ impl Core {
         save_traffic_file(self.today_day, self.today_up_mb, self.today_down_mb);
         self.traffic_dirty = false;
         self.traffic_saved_at = Some(Instant::now());
+    }
+
+    fn drain_shared_traffic(&mut self) {
+        let Some(shared) = &self.shared else {
+            return;
+        };
+        let up = shared.traffic_up_bytes.swap(0, Ordering::Relaxed);
+        let down = shared.traffic_down_bytes.swap(0, Ordering::Relaxed);
+        if up == 0 && down == 0 {
+            return;
+        }
+        let day = local_day_key();
+        if day != self.today_day {
+            self.today_day = day;
+            self.today_up_mb = 0.0;
+            self.today_down_mb = 0.0;
+            self.save_traffic();
+        }
+        self.today_up_mb += up as f64 / (1024.0 * 1024.0);
+        self.today_down_mb += down as f64 / (1024.0 * 1024.0);
+        self.traffic_dirty = true;
     }
 
     fn spawn(&self, f: impl FnOnce(Arc<Shared>) + Send + 'static) {
@@ -1029,6 +1041,7 @@ impl Core {
 
 impl Drop for Core {
     fn drop(&mut self) {
+        self.drain_shared_traffic();
         self.stop_runtime();
         if self.traffic_dirty {
             self.save_traffic();
@@ -1258,12 +1271,14 @@ fn spawn_ws_threads(shared: &Arc<Shared>) {
             traffic_shared.stop.clone(),
             move |text| {
                 if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                    let up = value.get("up").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-                    let down = value.get("down").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-                    emit.emit(Event::Traffic {
-                        up_kb: up / 1024.0,
-                        down_kb: down / 1024.0,
-                    });
+                    let up = value.get("up").and_then(Value::as_u64).unwrap_or(0);
+                    let down = value.get("down").and_then(Value::as_u64).unwrap_or(0);
+                    emit.traffic_up_bytes.fetch_add(up, Ordering::Relaxed);
+                    emit.traffic_down_bytes
+                        .fetch_add(down, Ordering::Relaxed);
+                    if emit.poll_active.load(Ordering::Relaxed) {
+                        emit.emit(Event::Traffic);
+                    }
                 }
             },
         );
