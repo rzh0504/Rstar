@@ -264,17 +264,28 @@ fn truncate(p: &Painter<'_>, font: Font, text: &str, max_w: f32) -> String {
         return text.to_string();
     }
     let ellipsis = p.measure(font, "…");
-    let mut out = String::new();
-    for ch in text.chars() {
-        let mut trial = out.clone();
-        trial.push(ch);
-        if p.measure(font, &trial) + ellipsis > max_w {
-            break;
+    let budget = max_w - ellipsis;
+    let count = text.chars().count();
+    let mut lo = 0usize;
+    let mut hi = count;
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let end = char_boundary(text, mid);
+        if p.measure(font, &text[..end]) <= budget {
+            lo = mid;
+        } else {
+            hi = mid - 1;
         }
-        out = trial;
     }
+    let end = char_boundary(text, lo);
+    let mut out = String::with_capacity(end + 3);
+    out.push_str(&text[..end]);
     out.push('…');
     out
+}
+
+fn char_boundary(text: &str, chars: usize) -> usize {
+    text.char_indices().nth(chars).map_or(text.len(), |(i, _)| i)
 }
 
 /// A selectable proxy node tile shown inside a proxy group card.
