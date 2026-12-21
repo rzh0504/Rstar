@@ -297,6 +297,9 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Downloads a subscription with the system `curl`, reading the Clash-style metadata headers.
 pub fn download(url: &str, tmp_dir: &Path) -> Result<Download, String> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err("订阅链接需以 http:// 或 https:// 开头".into());
+    }
     let _ = fs::create_dir_all(tmp_dir);
     let stamp = format!(
         "{}-{}",
@@ -322,6 +325,11 @@ pub fn download(url: &str, tmp_dir: &Path) -> Result<Download, String> {
     .arg(&body_path)
     .arg("-w")
     .arg("%{http_code}")
+    .arg("--proto")
+    .arg("=http,https")
+    .arg("--proto-redir")
+    .arg("=http,https")
+    .arg("--")
     .arg(url)
     .stdin(Stdio::null());
     quiet(&mut cmd);
