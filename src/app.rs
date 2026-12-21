@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use cpui::{
     App, AppControl, Appearance, Color, Edges, FontSpec, IconName, Sort, Style, Theme, Ui, Waker,
@@ -595,9 +595,6 @@ impl App for Rstar {
                     ui.toast(notice.message).danger();
                 }
             }
-        }
-        if self.core.status.running {
-            ui.request_repaint_after(Duration::from_secs(1));
         }
 
         let t = ui.theme();
