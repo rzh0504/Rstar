@@ -223,13 +223,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             });
 
             widgets::settings_group(ui, "启动与窗口", |ui| {
-                switch_row(
-                    ui,
-                    &mut app.settings.autostart,
-                    false,
-                    "开机自启",
-                    None,
-                );
+                if switch_row(ui, &mut app.settings.autostart, false, "开机自启", None) {
+                    let enabled = app.settings.autostart;
+                    if let Err(message) = crate::winutil::set_autostart(enabled) {
+                        ui.toast(message).danger();
+                    }
+                }
                 widgets::row_divider(ui);
                 switch_row(
                     ui,

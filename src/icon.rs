@@ -60,7 +60,7 @@ fn in_polygon(x: f32, y: f32, pts: &[(f32, f32)]) -> bool {
     inside
 }
 
-pub fn app_icon() -> Bitmap {
+fn render_rgba() -> Vec<u8> {
     let big = sparkle_polygon(64.0, 62.0, 37.0);
     let small = sparkle_polygon(95.0, 93.0, 14.0);
 
@@ -104,5 +104,43 @@ pub fn app_icon() -> Bitmap {
             }
         }
     }
-    Bitmap::from_rgba(SIZE as u32, SIZE as u32, rgba).expect("icon is 128 x 128")
+    rgba
+}
+
+pub fn app_icon() -> Bitmap {
+    Bitmap::from_rgba(SIZE as u32, SIZE as u32, render_rgba()).expect("icon is 128 x 128")
+}
+
+/// The icon as RGBA pixels at `size` (128 or an exact divisor of 128), for the tray icon.
+pub fn app_icon_rgba(size: usize) -> Vec<u8> {
+    let src = render_rgba();
+    if size == SIZE || size == 0 || SIZE % size != 0 {
+        return src;
+    }
+    let factor = SIZE / size;
+    let area = (factor * factor) as f32;
+    let mut out = vec![0u8; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let mut acc = [0.0f32; 4];
+            for dy in 0..factor {
+                for dx in 0..factor {
+                    let i = ((y * factor + dy) * SIZE + x * factor + dx) * 4;
+                    let alpha = src[i + 3] as f32 / 255.0;
+                    acc[0] += src[i] as f32 * alpha;
+                    acc[1] += src[i + 1] as f32 * alpha;
+                    acc[2] += src[i + 2] as f32 * alpha;
+                    acc[3] += alpha;
+                }
+            }
+            let i = (y * size + x) * 4;
+            if acc[3] > 0.0 {
+                out[i] = (acc[0] / acc[3]).clamp(0.0, 255.0) as u8;
+                out[i + 1] = (acc[1] / acc[3]).clamp(0.0, 255.0) as u8;
+                out[i + 2] = (acc[2] / acc[3]).clamp(0.0, 255.0) as u8;
+                out[i + 3] = ((acc[3] / area) * 255.0).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
 }

@@ -2,15 +2,20 @@ use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use cpui::{App, Appearance, Color, Edges, FontSpec, IconName, Sort, Style, Theme, Ui};
+use cpui::{
+    App, AppControl, Appearance, Color, Edges, FontSpec, IconName, Sort, Style, Theme, Ui, Waker,
+    Window,
+};
 
-use crate::core::{Core, CoreOptions, NoticeKind};
+use crate::core::{Core, CoreOptions, Notice, NoticeKind};
 use crate::model::{LogLevel, Net};
 use crate::pages;
 use crate::store;
 use crate::sysproxy::{SyncOutcome, SystemProxy};
 use crate::theme;
+use crate::tray::{Tray, TrayAction};
 use crate::widgets;
+use crate::winutil;
 
 const ROOT_TOP_PAD: f32 = 6.0;
 const TITLEBAR_HEIGHT: f32 = 40.0;
@@ -205,6 +210,11 @@ pub struct Rstar {
     font_requested: bool,
     last_saved: String,
     sys_proxy: SystemProxy,
+    tray: Option<Tray>,
+    tray_started: bool,
+    app_waker: Option<Waker>,
+    pending_hide: bool,
+    pending_notices: Vec<Notice>,
 }
 
 impl Rstar {
@@ -226,10 +236,25 @@ impl Rstar {
             font_requested: false,
             last_saved: String::new(),
             sys_proxy: SystemProxy::new(),
+            tray: None,
+            tray_started: false,
+            app_waker: None,
+            pending_hide: false,
+            pending_notices: Vec::new(),
         };
         store::load(&mut app);
         app.last_saved = store::serialize(&app);
         app
+    }
+
+    fn drain_core(&mut self) {
+        for notice in self.core.process() {
+            self.pending_notices.push(notice);
+        }
+        let len = self.pending_notices.len();
+        if len > 16 {
+            self.pending_notices.drain(..len - 16);
+        }
     }
 
     fn sync_system_proxy(&mut self) -> Result<SyncOutcome, String> {
@@ -436,7 +461,11 @@ impl Rstar {
 impl App for Rstar {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.core.attach_waker(ui.waker());
-        for notice in self.core.process() {
+        if std::mem::take(&mut self.pending_hide) {
+            ui.hide_window();
+        }
+        self.drain_core();
+        for notice in self.pending_notices.drain(..) {
             match notice.kind {
                 NoticeKind::Info => {
                     ui.toast(notice.message);
@@ -570,6 +599,67 @@ impl App for Rstar {
         if snapshot != self.last_saved {
             store::save(&snapshot);
             self.last_saved = snapshot;
+        }
+    }
+
+    fn close_requested(&mut self, _window: Window) -> bool {
+        if self.settings.close_to_tray && self.tray.is_some() {
+            self.pending_hide = true;
+            if let Some(waker) = &self.app_waker {
+                waker.wake();
+            }
+            false
+        } else {
+            true
+        }
+    }
+
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        let waker = app.waker();
+        self.app_waker = Some(waker.clone());
+        self.core.attach_waker(waker.clone());
+        if !self.tray_started {
+            self.tray_started = true;
+            self.tray = Tray::spawn();
+            if let Some(tray) = &self.tray {
+                tray.set_waker(waker);
+            } else if self.settings.start_minimized && !app.is_window_visible(Window::MAIN) {
+                app.show_window(Window::MAIN);
+            }
+            if self.settings.autostart {
+                let _ = winutil::set_autostart(true);
+            }
+        }
+        self.drain_core();
+        if let Err(message) = self.sync_system_proxy() {
+            self.pending_notices.push(Notice {
+                message,
+                kind: NoticeKind::Error,
+            });
+            let len = self.pending_notices.len();
+            if len > 16 {
+                self.pending_notices.drain(..len - 16);
+            }
+        }
+        while let Some(action) = self.tray.as_ref().and_then(Tray::try_recv) {
+            match action {
+                TrayAction::Toggle => {
+                    if app.is_window_visible(Window::MAIN)
+                        && !app.is_window_minimized(Window::MAIN)
+                    {
+                        app.hide_window(Window::MAIN);
+                    } else {
+                        app.focus_window(Window::MAIN);
+                    }
+                }
+                TrayAction::Quit => app.quit(),
+            }
+        }
+        if std::mem::take(&mut self.pending_hide) && app.is_window_visible(Window::MAIN) {
+            app.hide_window(Window::MAIN);
+        }
+        if app.windows().is_empty() {
+            app.quit();
         }
     }
 }

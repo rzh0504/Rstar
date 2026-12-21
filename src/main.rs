@@ -6,6 +6,7 @@ mod pages;
 mod store;
 mod sysproxy;
 mod theme;
+mod tray;
 mod widgets;
 mod winutil;
 
@@ -15,6 +16,7 @@ use cpui::Options;
 fn main() -> Result<(), cpui::Error> {
     let mut state = Rstar::new();
     state.start_core();
+    let show = !(cfg!(windows) && state.settings.start_minimized);
     let (light, dark) = state.themes();
     let mut options = Options::new("Rstar")
         .app_id("com.rstar.client")
@@ -22,6 +24,7 @@ fn main() -> Result<(), cpui::Error> {
         .min_size(940.0, 640.0)
         .centered()
         .decorations(false)
+        .visible(show)
         .appearance(state.appearance)
         .icon(icon::app_icon())
         .themes(light, dark);

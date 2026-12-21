@@ -12,6 +12,8 @@ mod imp {
     const REG_DWORD: u32 = 4;
     const INTERNET_OPTION_SETTINGS_CHANGED: u32 = 39;
     const INTERNET_OPTION_REFRESH: u32 = 37;
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const AUTOSTART_NAME: &str = "Rstar";
 
     #[link(name = "advapi32")]
     unsafe extern "system" {
@@ -168,6 +170,16 @@ mod imp {
             );
         }
     }
+
+    pub fn set_autostart(enabled: bool) -> Result<(), String> {
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径：{e}"))?;
+            let command = format!("\"{}\"", exe.display());
+            reg_set_str(RUN_KEY, AUTOSTART_NAME, &command)
+        } else {
+            reg_delete(RUN_KEY, AUTOSTART_NAME)
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -188,6 +200,9 @@ mod imp {
         Err("仅支持 Windows".into())
     }
     pub fn refresh_internet() {}
+    pub fn set_autostart(_enabled: bool) -> Result<(), String> {
+        Err("仅支持 Windows".into())
+    }
 }
 
 pub use imp::*;
