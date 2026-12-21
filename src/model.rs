@@ -401,14 +401,6 @@ pub fn fmt_ago(secs: u64) -> String {
     }
 }
 
-pub fn fmt_interval(hours: u32) -> String {
-    if hours == 0 {
-        "仅手动更新".into()
-    } else {
-        format!("每 {hours} 小时")
-    }
-}
-
 pub fn fmt_bytes(n: u64) -> String {
     const KB: f64 = 1024.0;
     let n = n as f64;

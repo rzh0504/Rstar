@@ -2,7 +2,7 @@ use cpui::{FileDialog, FileDialogOutcome, IconName, Style, Ui};
 
 use crate::app::{EditorKind, ProfileEditState, Rstar};
 use crate::code_editor::{self, Syntax};
-use crate::model::{fmt_ago, fmt_bytes, fmt_interval};
+use crate::model::{fmt_ago, fmt_bytes};
 use crate::widgets;
 
 enum ProfileAction {
@@ -114,19 +114,16 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             }
 
             let t = ui.theme();
-            for profile in &app.core.profiles {
-                let active = profile.active;
-                let updating = profile.updating;
-                ui.key(profile.id, |ui| {
-                    let card = widgets::card_flat(
-                        ui,
-                        active.then_some(t.accent.alpha(0.5)),
-                        |ui| {
-                            ui.row()
-                                .w_fill()
-                                .items_start()
-                                .gap(12.0)
-                                .children(|ui| {
+            ui.grid(270.0).w_fill().gap(12.0).children(|ui| {
+                for profile in &app.core.profiles {
+                    let active = profile.active;
+                    let updating = profile.updating;
+                    ui.key(profile.id, |ui| {
+                        let card = widgets::card_flat(
+                            ui,
+                            active.then_some(t.accent.alpha(0.5)),
+                            |ui| {
+                                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
                                     ui.icon(IconName::FileConfig)
                                         .size(18.0)
                                         .text_color(if active {
@@ -134,32 +131,11 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         } else {
                                             t.muted_foreground
                                         });
-                                    ui.column().w_fill().gap(3.0).children(|ui| {
-                                        ui.row().gap(8.0).items_center().children(|ui| {
-                                            ui.text(&profile.name)
-                                                .font_semibold()
-                                                .text_size(15.0);
-                                            if active {
-                                                ui.badge("使用中").primary();
-                                            }
-                                            if profile.has_override {
-                                                ui.badge("覆写");
-                                            }
-                                            if profile.has_script {
-                                                ui.badge("脚本");
-                                            }
-                                        });
-                                        let url_text = if profile.url.is_empty() {
-                                            "本地配置 · 无订阅链接"
-                                        } else {
-                                            profile.url.as_str()
-                                        };
-                                        ui.text(url_text)
-                                            .text_sm()
-                                            .mono()
-                                            .muted()
-                                            .truncate();
-                                    });
+                                    ui.text(&profile.name)
+                                        .font_semibold()
+                                        .text_size(15.0)
+                                        .truncate();
+                                    ui.spacer();
                                     if !active
                                         && !updating
                                         && ui.button("使用").small().outline().clicked()
@@ -177,103 +153,98 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         action = Some(ProfileAction::Update(profile.id));
                                     }
                                 });
-                        ui.row()
-                            .w_fill()
-                            .gap(16.0)
-                            .items_center()
-                            .children(|ui| {
-                                ui.text(format!("节点 {}", profile.nodes))
-                                    .text_sm()
-                                    .muted();
-                                ui.text(format!("更新于 {}", fmt_ago(profile.updated_secs)))
-                                    .text_sm()
-                                    .muted();
-                                ui.text(fmt_interval(profile.interval_hours))
-                                    .text_sm()
-                                    .muted();
-                                ui.spacer();
-                                if profile.unlimited() {
-                                    ui.text(format!(
-                                        "已用 {} · 不限流量",
-                                        fmt_bytes(profile.used_bytes)
-                                    ))
-                                    .text_sm()
-                                    .muted();
+                                ui.row().w_fill().items_center().gap(6.0).children(|ui| {
+                                    if active {
+                                        ui.badge("使用中").primary();
+                                    }
+                                    if profile.has_override {
+                                        ui.badge("覆写");
+                                    }
+                                    if profile.has_script {
+                                        ui.badge("脚本");
+                                    }
+                                    ui.spacer();
+                                    ui.text(format!("更新于 {}", fmt_ago(profile.updated_secs)))
+                                        .text_sm()
+                                        .muted();
+                                });
+                                let fraction = if profile.unlimited() {
+                                    0.0
                                 } else {
-                                    let fraction = (profile.used_bytes as f64
-                                        / profile.total_bytes as f64)
-                                        .clamp(0.0, 1.0);
-                                    ui.column().w(230.0).gap(5.0).children(|ui| {
-                                        ui.row()
-                                            .w_fill()
-                                            .justify_between()
-                                            .children(|ui| {
-                                                ui.text(format!(
-                                                    "已用 {}",
-                                                    fmt_bytes(profile.used_bytes)
-                                                ))
-                                                .text_sm()
-                                                .muted();
-                                                ui.text(format!(
-                                                    "共 {}",
-                                                    fmt_bytes(profile.total_bytes)
-                                                ))
-                                                .text_sm()
-                                                .muted();
-                                            });
-                                        ui.progress(fraction).aria_label("流量使用");
+                                    (profile.used_bytes as f64 / profile.total_bytes as f64)
+                                        .clamp(0.0, 1.0)
+                                };
+                                ui.column().w_fill().gap(5.0).children(|ui| {
+                                    ui.row().w_fill().justify_between().children(|ui| {
+                                        ui.text(format!(
+                                            "已用 {}",
+                                            fmt_bytes(profile.used_bytes)
+                                        ))
+                                        .text_sm()
+                                        .muted();
+                                        if profile.unlimited() {
+                                            ui.text("不限流量").text_sm().muted();
+                                        } else {
+                                            ui.text(format!(
+                                                "共 {}",
+                                                fmt_bytes(profile.total_bytes)
+                                            ))
+                                            .text_sm()
+                                            .muted();
+                                        }
                                     });
-                                }
-                            });
-                    },
-                );
-                    let menu_theme = crate::theme::menu_theme(&t);
-                    ui.with_theme(menu_theme, |ui| {
-                        ui.context_menu(&card).children(|ui| {
-                            if ui
-                                .menu_item("编辑信息")
-                                .icon(IconName::Edit)
-                                .clicked()
-                            {
-                                action = Some(ProfileAction::EditInfo(profile.id));
-                            }
-                            if ui
-                                .menu_item("覆写配置")
-                                .icon(IconName::Brackets)
-                                .clicked()
-                            {
-                                action = Some(ProfileAction::EditOverride(profile.id));
-                            }
-                            if ui
-                                .menu_item("扩展脚本")
-                                .icon(IconName::Code)
-                                .clicked()
-                            {
-                                action = Some(ProfileAction::EditScript(profile.id));
-                            }
-                            ui.menu_separator();
-                            if !profile.url.is_empty() {
+                                    ui.progress(fraction).aria_label("流量使用");
+                                });
+                            },
+                        );
+                        let menu_theme = crate::theme::menu_theme(&t);
+                        ui.with_theme(menu_theme, |ui| {
+                            ui.context_menu(&card).children(|ui| {
                                 if ui
-                                    .menu_item("复制链接")
-                                    .icon(IconName::Copy)
+                                    .menu_item("编辑信息")
+                                    .icon(IconName::Edit)
                                     .clicked()
                                 {
-                                    action = Some(ProfileAction::Copy(profile.url.clone()));
+                                    action = Some(ProfileAction::EditInfo(profile.id));
+                                }
+                                if ui
+                                    .menu_item("覆写配置")
+                                    .icon(IconName::Brackets)
+                                    .clicked()
+                                {
+                                    action = Some(ProfileAction::EditOverride(profile.id));
+                                }
+                                if ui
+                                    .menu_item("扩展脚本")
+                                    .icon(IconName::Code)
+                                    .clicked()
+                                {
+                                    action = Some(ProfileAction::EditScript(profile.id));
                                 }
                                 ui.menu_separator();
-                            }
-                            if ui
-                                .menu_item("删除")
-                                .icon(IconName::Trash)
-                                .danger()
-                                .clicked()
-                            {
-                                action = Some(ProfileAction::Delete(profile.id));
-                            }
+                                if !profile.url.is_empty() {
+                                    if ui
+                                        .menu_item("复制链接")
+                                        .icon(IconName::Copy)
+                                        .clicked()
+                                    {
+                                        action = Some(ProfileAction::Copy(profile.url.clone()));
+                                    }
+                                    ui.menu_separator();
+                                }
+                                if ui
+                                    .menu_item("删除")
+                                    .icon(IconName::Trash)
+                                    .danger()
+                                    .clicked()
+                                {
+                                    action = Some(ProfileAction::Delete(profile.id));
+                                }
+                            });
                         });
                     });
-                });
-            }
+                }
+            });
         });
     });
 
