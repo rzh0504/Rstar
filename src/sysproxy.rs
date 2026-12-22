@@ -194,6 +194,7 @@ fn guard_loop(shared: Arc<(Mutex<GuardState>, Condvar)>) {
 pub struct SystemProxy {
     applied_port: Option<u16>,
     applied_bypass: Option<String>,
+    applied_guard: bool,
     snapshot: Option<Snapshot>,
     failed_port: Option<u16>,
     failed_bypass: Option<String>,
@@ -206,6 +207,7 @@ impl SystemProxy {
         SystemProxy {
             applied_port: None,
             applied_bypass: None,
+            applied_guard: false,
             snapshot: load_snapshot(),
             failed_port: None,
             failed_bypass: None,
@@ -219,6 +221,7 @@ impl SystemProxy {
         SystemProxy {
             applied_port: None,
             applied_bypass: None,
+            applied_guard: false,
             snapshot: None,
             failed_port: None,
             failed_bypass: None,
@@ -234,6 +237,7 @@ impl SystemProxy {
         enabled: bool,
         port: u16,
         bypass: &str,
+        guard_enabled: bool,
     ) -> Result<SyncOutcome, String> {
         if !cfg!(windows) {
             return Ok(SyncOutcome::Unchanged);
@@ -241,6 +245,12 @@ impl SystemProxy {
         if enabled {
             self.restore_failed = false;
             if self.applied_port == Some(port) && self.applied_bypass.as_deref() == Some(bypass) {
+                if self.applied_guard != guard_enabled {
+                    self.applied_guard = guard_enabled;
+                    if let Some(guard) = &self.guard {
+                        guard.update(guard_enabled, port, bypass);
+                    }
+                }
                 return Ok(SyncOutcome::Unchanged);
             }
             if self.failed_port == Some(port) && self.failed_bypass.as_deref() == Some(bypass) {
@@ -261,10 +271,11 @@ impl SystemProxy {
                 Ok(()) => {
                     self.applied_port = Some(port);
                     self.applied_bypass = Some(bypass.to_string());
+                    self.applied_guard = guard_enabled;
                     self.failed_port = None;
                     self.failed_bypass = None;
                     if let Some(guard) = &self.guard {
-                        guard.update(true, port, bypass);
+                        guard.update(guard_enabled, port, bypass);
                     }
                     Ok(if first {
                         SyncOutcome::Applied
@@ -295,6 +306,7 @@ impl SystemProxy {
             };
             self.applied_port = None;
             self.applied_bypass = None;
+            self.applied_guard = false;
             self.failed_port = None;
             self.failed_bypass = None;
             match result {
@@ -318,7 +330,7 @@ impl SystemProxy {
 
     pub fn restore(&mut self) {
         if cfg!(windows) {
-            let _ = self.sync(false, 0, "");
+            let _ = self.sync(false, 0, "", false);
         }
     }
 }

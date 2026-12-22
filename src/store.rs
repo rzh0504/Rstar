@@ -70,6 +70,7 @@ pub fn fingerprint(app: &Rstar) -> u64 {
     core.system_proxy.hash(&mut hasher);
     s.proxy_bypass.trim().hash(&mut hasher);
     s.proxy_sort.hash(&mut hasher);
+    s.proxy_guard.hash(&mut hasher);
     s.auto_switch_group.hash(&mut hasher);
     core.tun.hash(&mut hasher);
     s.watchdog.hash(&mut hasher);
@@ -112,6 +113,7 @@ pub fn serialize(app: &Rstar) -> String {
          system_proxy={}\n\
          proxy_bypass={}\n\
          proxy_sort={proxy_sort}\n\
+         proxy_guard={}\n\
          auto_switch_group={}\n\
          tun={}\n\
          watchdog={}\n\
@@ -127,6 +129,7 @@ pub fn serialize(app: &Rstar) -> String {
         core.allow_lan,
         core.system_proxy,
         s.proxy_bypass.trim(),
+        s.proxy_guard,
         s.auto_switch_group,
         core.tun,
         s.watchdog,
@@ -202,6 +205,11 @@ pub fn apply(app: &mut Rstar, text: &str) {
                 "name" => app.settings.proxy_sort = ProxySort::Name,
                 _ => {}
             },
+            "proxy_guard" => {
+                if let Some(v) = parse_bool(value) {
+                    app.settings.proxy_guard = v;
+                }
+            }
             "auto_switch_group" => {
                 if let Some(v) = parse_bool(value) {
                     app.settings.auto_switch_group = v;
@@ -287,6 +295,7 @@ mod tests {
         source.settings.unified_delay = false;
         source.settings.proxy_bypass = "localhost;*.local;10.*".into();
         source.settings.proxy_sort = ProxySort::Name;
+        source.settings.proxy_guard = true;
         source.settings.auto_switch_group = false;
         source.core.status.mixed_port = 7899;
         source.core.status.tun = true;
@@ -314,6 +323,7 @@ mod tests {
         assert!(!target.settings.unified_delay);
         assert_eq!(target.settings.proxy_bypass, "localhost;*.local;10.*");
         assert_eq!(target.settings.proxy_sort, ProxySort::Name);
+        assert!(target.settings.proxy_guard);
         assert!(!target.settings.auto_switch_group);
         assert_eq!(target.core.status.mixed_port, 7899);
         assert!(target.core.status.tun);
@@ -344,7 +354,7 @@ mod tests {
         app.settings.ui_font_size = crate::app::DEFAULT_UI_FONT_SIZE;
         apply(
             &mut app,
-            "# comment\nlight_scheme=missing\nmixed_port=70000\ntun=maybe\nui_font_size=99\nmemory_limit=60\nproxy_sort=unknown\nauto_switch_group=maybe\nunknown=1\n",
+            "# comment\nlight_scheme=missing\nmixed_port=70000\ntun=maybe\nui_font_size=99\nmemory_limit=60\nproxy_sort=unknown\nproxy_guard=maybe\nauto_switch_group=maybe\nunknown=1\n",
         );
         assert_eq!(app.light_scheme, 1);
         assert_eq!(app.core.status.mixed_port, 7890);
@@ -352,6 +362,7 @@ mod tests {
         assert_eq!(app.settings.ui_font_size, crate::app::DEFAULT_UI_FONT_SIZE);
         assert_eq!(app.settings.memory_limit, crate::app::MIN_MEMORY_LIMIT);
         assert_eq!(app.settings.proxy_sort, ProxySort::Default);
+        assert!(!app.settings.proxy_guard);
         assert!(app.settings.auto_switch_group);
     }
 }

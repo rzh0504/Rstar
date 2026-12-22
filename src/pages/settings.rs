@@ -158,6 +158,15 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     app.persist_prefs();
                 }
                 widgets::row_divider(ui);
+                if switch_row(
+                    ui,
+                    &mut app.settings.proxy_guard,
+                    "系统代理守护",
+                    Some("系统代理开启时每 30 秒检查设置是否被其它程序改写并自动恢复"),
+                ) {
+                    app.persist_prefs();
+                }
+                widgets::row_divider(ui);
                 switch_row(
                     ui,
                     &mut app.settings.auto_switch_group,

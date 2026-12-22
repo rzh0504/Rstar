@@ -207,6 +207,7 @@ pub struct Settings {
     pub unified_delay: bool,
     pub proxy_bypass: String,
     pub proxy_sort: ProxySort,
+    pub proxy_guard: bool,
     pub auto_switch_group: bool,
     pub autostart: bool,
     pub start_minimized: bool,
@@ -224,6 +225,7 @@ impl Default for Settings {
             unified_delay: true,
             proxy_bypass: crate::sysproxy::DEFAULT_BYPASS.to_string(),
             proxy_sort: ProxySort::Default,
+            proxy_guard: false,
             auto_switch_group: true,
             autostart: false,
             start_minimized: false,
@@ -480,8 +482,12 @@ impl Rstar {
         }
         let enabled = self.core.status.system_proxy && self.core.status.running;
         let port = self.core.status.mixed_port.min(u16::MAX as u32) as u16;
-        self.sys_proxy
-            .sync(enabled, port, &self.settings.proxy_bypass)
+        self.sys_proxy.sync(
+            enabled,
+            port,
+            &self.settings.proxy_bypass,
+            self.settings.proxy_guard,
+        )
     }
 
     fn core_options(&self) -> CoreOptions {
