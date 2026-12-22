@@ -84,8 +84,8 @@ pub fn proto_label(api_type: &str) -> String {
         "Pass" => "PASS".into(),
         "PassRule" => "PASS-RULE".into(),
         "WireGuard" => "WG".into(),
-        "Vless" => "VLESS".into(),
-        "Vmess" => "VMess".into(),
+        "Vless" => "Vless".into(),
+        "Vmess" => "Vmess".into(),
         other => other.into(),
     }
 }
@@ -119,6 +119,7 @@ impl Delay {
 pub struct ProxyNode {
     pub name: String,
     pub proto: String,
+    pub tags: Vec<&'static str>,
     pub delay: Delay,
 }
 

@@ -1989,9 +1989,28 @@ fn parse_proxies(value: &Value) -> (Vec<ProxyGroup>, u32) {
                             .unwrap_or(""),
                     )
                 };
+                let flag = |key: &str| {
+                    member_entry
+                        .and_then(|m| m.get(key))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                };
+                let mut tags = Vec::new();
+                for (key, label) in [
+                    ("udp", "UDP"),
+                    ("xudp", "XUDP"),
+                    ("tfo", "TFO"),
+                    ("mptcp", "MPTCP"),
+                    ("smux", "SMUX"),
+                ] {
+                    if flag(key) {
+                        tags.push(label);
+                    }
+                }
                 members.push(ProxyNode {
                     name: member.to_string(),
                     proto,
+                    tags,
                     delay: history_delay(member),
                 });
                 if member == now {
@@ -2443,7 +2462,7 @@ mod tests {
         let value: Value = serde_json::from_str(
             r#"{"proxies":{
                 "DIRECT":{"name":"DIRECT","type":"Direct","history":[]},
-                "hk":{"name":"hk","type":"Vless","history":[{"time":"t","delay":42}]},
+                "hk":{"name":"hk","type":"Vless","udp":true,"xudp":true,"history":[{"time":"t","delay":42}]},
                 "dead":{"name":"dead","type":"Shadowsocks","history":[{"time":"t","delay":0}]},
                 "GLOBAL":{"name":"GLOBAL","type":"Selector","now":"DIRECT","all":["DIRECT","hk"]},
                 "Proxy":{"name":"Proxy","type":"Selector","now":"hk","all":["hk","dead","DIRECT"]}
@@ -2456,9 +2475,11 @@ mod tests {
         let group = &groups[0];
         assert_eq!(group.name, "Proxy");
         assert_eq!(group.selected, 0);
-        assert_eq!(group.nodes[0].proto, "VLESS");
+        assert_eq!(group.nodes[0].proto, "Vless");
+        assert_eq!(group.nodes[0].tags, ["UDP", "XUDP"]);
         assert_eq!(group.nodes[0].delay, Delay::Ms(42));
         assert_eq!(group.nodes[1].proto, "SS");
+        assert!(group.nodes[1].tags.is_empty());
         assert_eq!(group.nodes[1].delay, Delay::Timeout);
         assert_eq!(group.nodes[2].delay, Delay::Untested);
     }

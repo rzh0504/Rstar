@@ -239,7 +239,9 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                             let tile = ui.add(widgets::NodeTile {
                                                 name: &node.name,
                                                 proto: &node.proto,
+                                                tags: &node.tags,
                                                 delay: node.delay,
+                                                accent: accent_line,
                                                 selected: selectable && group.selected == ni,
                                                 testing: app
                                                     .core

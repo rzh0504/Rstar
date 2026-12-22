@@ -2,7 +2,7 @@
 
 use cpui::{
     Color, ColorStop, CursorIcon, FillRule, Font, FontWeight, GradientShape, IconName, Motion,
-    Painter, Path, Rect, Response, Sizing, Style, Theme, Ui, Widget,
+    Painter, Path, Rect, Response, Sizing, StrokeStyle, Style, Theme, Ui, Widget,
 };
 
 use crate::model::Delay;
@@ -285,15 +285,19 @@ fn char_boundary(text: &str, chars: usize) -> usize {
     text.char_indices().nth(chars).map_or(text.len(), |(i, _)| i)
 }
 
-/// A selectable proxy node tile shown inside a proxy group card.
+/// A selectable proxy node card shown inside a proxy group card.
 pub struct NodeTile<'a> {
     pub name: &'a str,
     pub proto: &'a str,
+    pub tags: &'a [&'static str],
     pub delay: Delay,
+    pub accent: Color,
     pub selected: bool,
     pub testing: bool,
     pub selectable: bool,
 }
+
+const NODE_TILE_HEIGHT: f32 = 68.0;
 
 impl Widget for NodeTile<'_> {
     fn show(self, ui: &mut Ui<'_>) -> Response {
@@ -311,93 +315,104 @@ impl Widget for NodeTile<'_> {
         );
         let name = self.name;
         let proto = self.proto;
+        let tags = self.tags;
         let delay = self.delay;
+        let accent = self.accent;
         let testing = self.testing;
         let selectable = self.selectable;
-        let r = ui.canvas(Sizing::FILL, 44.0).paint(move |p| {
+        let layout_theme = ui.theme();
+        let layout_scale = layout_theme.text_scale * (layout_theme.font_size / 14.0);
+        let height = NODE_TILE_HEIGHT * layout_scale;
+        let r = ui.canvas(Sizing::FILL, height).paint(move |p| {
             let t = *p.theme();
             let (w, h) = p.size();
             if w <= 1.0 || h <= 1.0 {
                 return;
             }
+            let scale = layout_scale;
             let radius = t.radius + 2.0;
-            // Borderless tile: only the hovered or selected tile gets a rounded fill.
-            if selected_t > 0.001 {
-                let tint = if t.is_dark() { 0.30 } else { 0.14 };
-                let fill = soft_bg(&t).mix(t.accent, tint * selected_t);
-                p.rounded(Rect::new(0.0, 0.0, w, h), radius, fill);
-            }
+            let pad = 12.0 * scale;
+            let dark = t.is_dark();
+            let ink = if dark {
+                Color::hex(0xffffff)
+            } else {
+                Color::hex(0x000000)
+            };
+            let mut fill = if dark { t.muted } else { t.surface };
             if hover_t > 0.001 && selected_t < 0.999 {
-                let ink = if t.is_dark() {
-                    Color::hex(0xffffff)
-                } else {
-                    Color::hex(0x000000)
-                };
-                let alpha = if t.is_dark() { 0.055 } else { 0.05 };
-                p.rounded(
-                    Rect::new(0.0, 0.0, w, h),
-                    radius,
-                    ink.alpha(alpha * hover_t * (1.0 - selected_t)),
-                );
-            }
-
-            let c = (21.0, h / 2.0);
-            if selected_t < 0.999 {
-                let outline = t.border.mix(t.border_strong, hover_t);
-                p.circle(c, 7.0, 1.5, outline.alpha(1.0 - selected_t));
+                let alpha = if dark { 0.055 } else { 0.045 };
+                fill = fill.mix(ink, alpha * hover_t);
             }
             if selected_t > 0.001 {
+                let tint = if dark { 0.38 } else { 0.18 };
+                fill = fill.mix(t.accent, tint * selected_t);
+            }
+            p.rounded(Rect::new(0.0, 0.0, w, h), radius, fill);
+
+            if selected_t > 0.001 {
                 p.rounded(
-                    Rect::new(c.0 - 8.0, c.1 - 8.0, 16.0, 16.0),
-                    8.0,
-                    t.accent.alpha(selected_t),
-                );
-                p.icon(
-                    IconName::Check,
-                    Rect::new(c.0 - 5.0, c.1 - 5.0, 10.0, 10.0),
-                    t.accent_foreground.alpha(selected_t),
+                    Rect::new(1.0, 6.0 * scale, 3.0, h - 12.0 * scale),
+                    1.5,
+                    accent.alpha(selected_t),
                 );
             }
 
-            let scale = p.theme().text_scale * (p.theme().font_size / 14.0);
-            let name_font = Font::ui(13.0 * scale).weight(FontWeight(560));
-            let proto_font = Font::ui(11.0 * scale);
-            let delay_font = Font::ui(12.0 * scale)
-                .weight(FontWeight(560))
+            let name_font = Font::ui(14.5 * scale).weight(FontWeight(600));
+            let badge_font = Font::ui(11.0 * scale).weight(FontWeight(500));
+            let delay_font = Font::ui(13.5 * scale)
+                .weight(FontWeight(600))
                 .tabular_nums();
 
-            let (label, color) = if testing {
+            let (delay_label, delay_color) = if testing {
                 ("测速中…".to_string(), t.muted_foreground)
             } else {
-                (delay.label(), delay_color(&t, delay))
+                let label = match delay {
+                    Delay::Ms(ms) => ms.to_string(),
+                    Delay::Timeout => "超时".to_string(),
+                    Delay::Untested => "—".to_string(),
+                };
+                (label, delay_color(&t, delay))
             };
-            let tw = p.measure(delay_font, &label);
-            let delay_x = w - 12.0 - tw;
-            p.text(delay_font, (delay_x, h / 2.0 - 8.0 * scale), label, color);
+            let delay_w = p.measure(delay_font, &delay_label);
+            let delay_x = w - pad - delay_w;
+            p.text(
+                delay_font,
+                (delay_x, h / 2.0 - 8.5 * scale),
+                &delay_label,
+                delay_color,
+            );
 
-            // One line: [radio] name protocol ........... delay. The protocol drops out when the
-            // tile is too narrow to show it beside the name.
-            let name_x = 41.0;
-            let right = delay_x - 10.0 * scale;
-            let proto_w = p.measure(proto_font, proto);
-            let gap = 7.0 * scale;
-            let show_proto = right - name_x - gap - proto_w >= 64.0 * scale;
-            let name_room = if show_proto {
-                right - name_x - gap - proto_w
-            } else {
-                right - name_x
-            }
-            .max(24.0);
-            let name = truncate(p, name_font, name, name_room);
-            let name_w = p.measure(name_font, &name);
-            p.text(name_font, (name_x, h / 2.0 - 8.5 * scale), name, t.foreground);
-            if show_proto {
+            let name_room = (delay_x - 8.0 * scale - pad).max(24.0);
+            let shown = truncate(p, name_font, name, name_room);
+            p.text(name_font, (pad, 10.0 * scale), shown, t.foreground);
+
+            let badge_h = 20.0 * scale;
+            let badge_pad = 6.0 * scale;
+            let badge_gap = 5.0 * scale;
+            let badge_y = h - 9.0 * scale - badge_h;
+            let badge_text = t.foreground.alpha(0.86 - 0.04 * (1.0 - selected_t));
+            let badge_border = t.foreground.alpha(0.30 + 0.10 * selected_t);
+            let mut x = pad;
+            for tag in std::iter::once(proto).chain(tags.iter().copied()) {
+                if tag.is_empty() {
+                    continue;
+                }
+                let text_w = p.measure(badge_font, tag);
+                let pill_w = text_w + badge_pad * 2.0;
+                if x + pill_w > w - pad + 0.5 {
+                    break;
+                }
+                let rect = Rect::new(x, badge_y, pill_w, badge_h);
+                let mut path = Path::new();
+                path.rounded_rect(rect, 5.0 * scale);
+                p.stroke_path(&path, StrokeStyle::new(1.0), badge_border);
                 p.text(
-                    proto_font,
-                    (name_x + name_w + gap, h / 2.0 - 7.0 * scale),
-                    proto,
-                    t.muted_foreground,
+                    badge_font,
+                    (x + badge_pad, badge_y + badge_h / 2.0 - 7.5 * scale),
+                    tag,
+                    badge_text,
                 );
+                x += pill_w + badge_gap;
             }
         });
         let hovered = r.hovered() && selectable;
