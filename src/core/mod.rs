@@ -226,6 +226,15 @@ impl Core {
     pub fn new() -> Core {
         let today_day = local_day_key();
         let (today_up_mb, today_down_mb) = load_traffic(today_day);
+        Core::with_traffic(today_day, today_up_mb, today_down_mb)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test() -> Core {
+        Core::with_traffic(local_day_key(), 0.0, 0.0)
+    }
+
+    fn with_traffic(today_day: u32, today_up_mb: f64, today_down_mb: f64) -> Core {
         Core {
             status: CoreStatus::default(),
             groups: Vec::new(),

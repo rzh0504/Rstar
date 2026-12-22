@@ -265,7 +265,7 @@ pub struct Rstar {
 }
 
 impl Rstar {
-    fn base(sys_proxy: SystemProxy) -> Rstar {
+    fn base(core: Core, sys_proxy: SystemProxy) -> Rstar {
         Rstar {
             page: Page::Dashboard,
             last_page: Page::Dashboard,
@@ -273,7 +273,7 @@ impl Rstar {
             page_anim_epoch: 0,
             page_anim_seed: false,
             appearance_synced: false,
-            core: Core::new(),
+            core,
             settings: Settings::default(),
             settings_ui: SettingsUi::default(),
             appearance: Appearance::System,
@@ -304,7 +304,7 @@ impl Rstar {
     }
 
     pub fn new() -> Rstar {
-        let mut app = Rstar::base(SystemProxy::new());
+        let mut app = Rstar::base(Core::new(), SystemProxy::new());
         store::load(&mut app);
         app.last_saved = store::fingerprint(&app);
         app
@@ -312,7 +312,7 @@ impl Rstar {
 
     #[cfg(test)]
     pub fn new_for_test() -> Rstar {
-        let mut app = Rstar::base(SystemProxy::inert());
+        let mut app = Rstar::base(Core::new_for_test(), SystemProxy::inert());
         app.last_saved = store::fingerprint(&app);
         app
     }
