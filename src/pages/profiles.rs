@@ -106,29 +106,19 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             active.then_some(t.accent.alpha(0.5)),
                             |ui| {
                                 ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                                    ui.icon(IconName::FileConfig)
-                                        .size(18.0)
-                                        .text_color(if active {
-                                            t.accent
-                                        } else {
-                                            t.muted_foreground
-                                        });
                                     ui.text(&profile.name)
                                         .font_semibold()
-                                        .text_size(15.0)
+                                        .text_size(17.0)
                                         .truncate();
                                     ui.spacer();
-                                    if !active
-                                        && !updating
-                                        && ui.button("使用").small().outline().clicked()
-                                    {
-                                        action = Some(ProfileAction::Activate(profile.id));
-                                    }
                                     if !profile.url.is_empty()
                                         && ui
-                                            .button("更新")
-                                            .small()
+                                            .button("")
                                             .icon(IconName::Refresh)
+                                            .icon_only()
+                                            .small()
+                                            .tooltip("更新订阅")
+                                            .aria_label("更新订阅")
                                             .loading(updating)
                                             .clicked()
                                     {
@@ -184,6 +174,14 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         let menu_theme = crate::theme::menu_theme(&t);
                         ui.with_theme(menu_theme, |ui| {
                             ui.context_menu(&card).children(|ui| {
+                                if !active
+                                    && ui.menu_item("使用").icon(IconName::Check).clicked()
+                                {
+                                    action = Some(ProfileAction::Activate(profile.id));
+                                }
+                                if !active {
+                                    ui.menu_separator();
+                                }
                                 if ui
                                     .menu_item("编辑信息")
                                     .icon(IconName::Edit)
