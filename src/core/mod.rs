@@ -1384,15 +1384,35 @@ impl Core {
         }
     }
 
+    pub fn shutdown(&mut self) {
+        self.stop_runtime();
+    }
+
     fn stop_runtime(&mut self) {
         self.config_tx = None;
         self.schedule_tx = None;
         self.auto_retry.clear();
         if let Some(shared) = self.shared.take() {
             shared.stop.store(true, Ordering::Relaxed);
-            if let Ok(mut guard) = shared.child.lock()
-                && let Some(mut child) = guard.take()
-            {
+            let tun_active = self.status.tun || shared.runtime().tun;
+            if tun_active && self.status.running {
+                let body = serde_json::json!({ "tun": { "enable": false } }).to_string();
+                if shared.api.patch_configs(&body).is_ok() {
+                    for _ in 0..20 {
+                        thread::sleep(Duration::from_millis(25));
+                        if let Ok(value) = shared.api.get("/configs")
+                            && !parse_configs(&value).tun
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            let mut guard = match shared.child.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if let Some(mut child) = guard.take() {
                 let _ = child.kill();
                 let _ = child.wait();
             }

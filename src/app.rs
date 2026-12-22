@@ -255,6 +255,7 @@ pub struct Rstar {
     tray_started: bool,
     app_waker: Option<Waker>,
     pending_hide: bool,
+    shutdown_done: bool,
     pending_notices: Vec<Notice>,
     pub hotkey_failed: bool,
     pub update_checking: bool,
@@ -291,6 +292,7 @@ impl Rstar {
             tray_started: false,
             app_waker: None,
             pending_hide: false,
+            shutdown_done: false,
             pending_notices: Vec::new(),
             hotkey_failed: false,
             update_checking: false,
@@ -428,6 +430,9 @@ impl Rstar {
     }
 
     fn sync_system_proxy(&mut self) -> Result<SyncOutcome, String> {
+        if self.shutdown_done {
+            return Ok(SyncOutcome::Unchanged);
+        }
         let enabled = self.core.status.system_proxy && self.core.status.running;
         let port = self.core.status.mixed_port.min(u16::MAX as u32) as u16;
         self.sys_proxy.sync(enabled, port)
@@ -456,6 +461,15 @@ impl Rstar {
     pub fn restart_core(&mut self) {
         self.commit_all_pending_settings();
         self.start_core();
+    }
+
+    fn shutdown_services(&mut self) {
+        if self.shutdown_done {
+            return;
+        }
+        self.shutdown_done = true;
+        self.sys_proxy.restore();
+        self.core.shutdown();
     }
 
     pub fn check_update(&mut self, waker: Waker) {
@@ -884,6 +898,7 @@ impl App for Rstar {
             }
             false
         } else {
+            self.shutdown_services();
             true
         }
     }
@@ -935,6 +950,7 @@ impl App for Rstar {
                 TrayAction::Quit => {
                     self.commit_all_pending_settings();
                     self.persist_prefs();
+                    self.shutdown_services();
                     app.quit();
                 }
                 TrayAction::HotkeyFailed => {
@@ -949,7 +965,14 @@ impl App for Rstar {
         }
         self.core.set_poll_active(poll_active);
         if app.windows().is_empty() {
+            self.shutdown_services();
             app.quit();
         }
+    }
+}
+
+impl Drop for Rstar {
+    fn drop(&mut self) {
+        self.shutdown_services();
     }
 }
