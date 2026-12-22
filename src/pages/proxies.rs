@@ -113,16 +113,26 @@ fn group_header(
     let group = params.group;
     let current = current_name(group);
     let (_, response) = ui
-        .column()
+        .row()
         .w_fill()
-        .gap(6.0)
+        .items_center()
+        .gap(10.0)
         .children_with_response(|ui| {
-            ui.row().w_fill().items_center().gap(6.0).children(|ui| {
-                ui.icon(group_icon(group.kind))
-                    .size(16.0)
-                    .text_color(params.accent);
-                ui.text(&group.name).font_semibold().text_size(15.0).truncate();
-                ui.spacer();
+            ui.column().w_fill().gap(5.0).children(|ui| {
+                ui.row().w_fill().items_center().gap(6.0).children(|ui| {
+                    ui.icon(group_icon(group.kind))
+                        .size(16.0)
+                        .text_color(params.accent);
+                    ui.text(&group.name).font_semibold().text_size(15.0).truncate();
+                });
+                ui.row().w_fill().items_center().gap(6.0).children(|ui| {
+                    ui.badge(group.kind.label());
+                    if let Some(name) = current {
+                        ui.text(name).text_sm().muted().truncate();
+                    }
+                });
+            });
+            ui.row().items_center().gap(6.0).children(|ui| {
                 if ui
                     .button("")
                     .icon(IconName::Locate)
@@ -198,12 +208,6 @@ fn group_header(
                     .clicked()
                 {
                     events.toggle = Some(gi);
-                }
-            });
-            ui.row().w_fill().items_center().gap(6.0).children(|ui| {
-                ui.badge(group.kind.label());
-                if let Some(name) = current {
-                    ui.text(name).text_sm().muted().truncate();
                 }
             });
         });
