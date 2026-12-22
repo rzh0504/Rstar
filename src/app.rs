@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
@@ -104,6 +104,10 @@ pub struct ProxyUi {
     /// Names of proxy groups the user expanded; groups start collapsed.
     pub expanded: HashSet<String>,
     pub mode_seen: Option<crate::model::Mode>,
+    pub group_sort: HashMap<String, ProxySort>,
+    pub hide_failed: HashSet<String>,
+    pub locate_group: Option<String>,
+    pub locate_wait: u8,
 }
 
 #[derive(Default)]

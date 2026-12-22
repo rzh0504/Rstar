@@ -23,18 +23,60 @@ fn group_icon(kind: GroupKind) -> IconName {
     }
 }
 
-fn current_label(group: &ProxyGroup, testing: bool) -> String {
-    if testing {
-        "测速中…".to_string()
-    } else if group.kind == GroupKind::Selector {
-        group
-            .current()
-            .map(|current| format!("当前 {}", current.name))
-            .unwrap_or_default()
-    } else if group.kind == GroupKind::UrlTest && !group.fixed.is_empty() {
-        format!("当前 {}", group.fixed)
-    } else {
-        String::new()
+fn current_name(group: &ProxyGroup) -> Option<&str> {
+    match group.kind {
+        GroupKind::Selector | GroupKind::Fallback => {
+            group.current().map(|current| current.name.as_str())
+        }
+        GroupKind::UrlTest => {
+            if !group.fixed.is_empty() {
+                Some(group.fixed.as_str())
+            } else {
+                group.current().map(|current| current.name.as_str())
+            }
+        }
+        _ => None,
+    }
+}
+
+fn current_index(group: &ProxyGroup) -> Option<usize> {
+    match group.kind {
+        GroupKind::Selector | GroupKind::Fallback => Some(group.selected),
+        GroupKind::UrlTest => {
+            if group.fixed.is_empty() {
+                Some(group.selected)
+            } else {
+                group
+                    .nodes
+                    .iter()
+                    .position(|node| node.name == group.fixed)
+            }
+        }
+        _ => None,
+    }
+}
+
+fn cycle_sort(sort: ProxySort) -> ProxySort {
+    match sort {
+        ProxySort::Default => ProxySort::Delay,
+        ProxySort::Delay => ProxySort::Name,
+        ProxySort::Name => ProxySort::Default,
+    }
+}
+
+fn sort_icon(sort: ProxySort) -> IconName {
+    match sort {
+        ProxySort::Default => IconName::Sort,
+        ProxySort::Delay => IconName::Timer,
+        ProxySort::Name => IconName::Font,
+    }
+}
+
+fn sort_tooltip(sort: ProxySort) -> &'static str {
+    match sort {
+        ProxySort::Default => "排序：默认顺序（点击切换）",
+        ProxySort::Delay => "排序：按延迟（点击切换）",
+        ProxySort::Name => "排序：按名称（点击切换）",
     }
 }
 
@@ -44,10 +86,21 @@ struct GroupGeom {
     card: Rect,
 }
 
+#[derive(Default)]
+struct HeaderEvents {
+    toggle: Option<usize>,
+    test: Option<String>,
+    sort: Option<usize>,
+    hide: Option<usize>,
+    locate: Option<usize>,
+}
+
 struct HeaderParams<'a> {
     group: &'a ProxyGroup,
     open: bool,
     testing: bool,
+    sort: ProxySort,
+    hide_failed: bool,
     accent: Color,
 }
 
@@ -55,56 +108,104 @@ fn group_header(
     ui: &mut Ui<'_>,
     gi: usize,
     params: &HeaderParams<'_>,
-    toggle_group: &mut Option<usize>,
-    test_group: &mut Option<String>,
+    events: &mut HeaderEvents,
 ) -> cpui::Response {
     let group = params.group;
-    let label = current_label(group, params.testing);
+    let current = current_name(group);
     let (_, response) = ui
-        .row()
+        .column()
         .w_fill()
-        .items_center()
-        .gap(8.0)
+        .gap(6.0)
         .children_with_response(|ui| {
-            let chevron = if params.open {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            };
-            if ui
-                .button("")
-                .icon(chevron)
-                .icon_only()
-                .ghost()
-                .small()
-                .tooltip(if params.open {
-                    "折叠分组"
+            ui.row().w_fill().items_center().gap(6.0).children(|ui| {
+                ui.icon(group_icon(group.kind))
+                    .size(16.0)
+                    .text_color(params.accent);
+                ui.text(&group.name).font_semibold().text_size(15.0).truncate();
+                ui.spacer();
+                if ui
+                    .button("")
+                    .icon(IconName::Locate)
+                    .icon_only()
+                    .ghost()
+                    .small()
+                    .disabled(current.is_none())
+                    .tooltip("定位当前节点")
+                    .clicked()
+                {
+                    events.locate = Some(gi);
+                }
+                if ui
+                    .button("")
+                    .icon(IconName::Refresh)
+                    .icon_only()
+                    .ghost()
+                    .small()
+                    .tooltip("测速")
+                    .loading(params.testing)
+                    .clicked()
+                {
+                    events.test = Some(group.name.clone());
+                }
+                if ui
+                    .button("")
+                    .icon(sort_icon(params.sort))
+                    .icon_only()
+                    .ghost()
+                    .small()
+                    .tooltip(sort_tooltip(params.sort))
+                    .clicked()
+                {
+                    events.sort = Some(gi);
+                }
+                let hide_icon = if params.hide_failed {
+                    IconName::EyeOff
                 } else {
-                    "展开分组"
-                })
-                .clicked()
-            {
-                *toggle_group = Some(gi);
-            }
-            ui.icon(group_icon(group.kind))
-                .size(16.0)
-                .text_color(params.accent);
-            ui.text(&group.name).font_semibold().text_size(15.0);
-            ui.badge(group.kind.label());
-            ui.spacer();
-            if !label.is_empty() {
-                ui.text(&label).text_sm().muted().truncate();
-            }
-            if ui
-                .button("测速")
-                .icon(IconName::Refresh)
-                .small()
-                .ghost()
-                .loading(params.testing)
-                .clicked()
-            {
-                *test_group = Some(group.name.clone());
-            }
+                    IconName::Eye
+                };
+                if ui
+                    .button("")
+                    .icon(hide_icon)
+                    .icon_only()
+                    .ghost()
+                    .small()
+                    .tooltip(if params.hide_failed {
+                        "显示失效节点"
+                    } else {
+                        "隐藏失效节点"
+                    })
+                    .clicked()
+                {
+                    events.hide = Some(gi);
+                }
+                ui.badge(group.nodes.len().to_string()).primary();
+                let chevron = if params.open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                };
+                if ui
+                    .button("")
+                    .icon(chevron)
+                    .icon_only()
+                    .ghost()
+                    .small()
+                    .tooltip(if params.open {
+                        "折叠分组"
+                    } else {
+                        "展开分组"
+                    })
+                    .clicked()
+                {
+                    events.toggle = Some(gi);
+                }
+            });
+            ui.row().w_fill().items_center().gap(6.0).children(|ui| {
+                ui.badge(group.kind.label());
+                if let Some(name) = current {
+                    ui.text(name).text_sm().muted().truncate();
+                }
+            });
         });
     response
 }
@@ -167,11 +268,19 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         list
     };
 
-    let mut test_group: Option<String> = None;
+    let mut events = HeaderEvents::default();
     let mut picked: Option<(usize, usize)> = None;
-    let mut toggle_group: Option<usize> = None;
     let mut test_all = false;
     let mut geoms: Vec<GroupGeom> = Vec::new();
+    let pending_locate = app.proxy_ui.locate_group.clone();
+    let mut locate_rect: Option<Rect> = None;
+    let default_sort = app.settings.proxy_sort;
+    for group in &app.core.groups {
+        app.proxy_ui
+            .group_sort
+            .entry(group.name.clone())
+            .or_insert(default_sort);
+    }
 
     ui.stack().fill().overflow_hidden().children(|ui| {
         let (_, scroll_resp) = ui.scroll().fill().children_with_response(|ui| {
@@ -194,28 +303,22 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     },
                 );
 
-                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                    let mut sort_pick = app.settings.proxy_sort;
-                    let sort_changed = ui
-                        .segmented(&mut sort_pick)
-                        .small()
-                        .aria_label("排序方式")
-                        .children(|group| {
-                            group.item(ProxySort::Default, "默认");
-                            group.item(ProxySort::Delay, "延迟");
-                            group.item(ProxySort::Name, "名称");
-                        });
-                    if sort_changed {
-                        app.settings.proxy_sort = sort_pick;
-                    }
-                    ui.spacer();
-                });
-
-                let sort = app.settings.proxy_sort;
                 let mut shown_any = false;
                 for &gi in &display_groups {
                     let group = &app.core.groups[gi];
-                    let mut matches: Vec<usize> = (0..group.nodes.len()).collect();
+                    if group.nodes.is_empty() {
+                        continue;
+                    }
+                    let sort = app
+                        .proxy_ui
+                        .group_sort
+                        .get(group.name.as_str())
+                        .copied()
+                        .unwrap_or(app.settings.proxy_sort);
+                    let hide_failed = app.proxy_ui.hide_failed.contains(group.name.as_str());
+                    let mut matches: Vec<usize> = (0..group.nodes.len())
+                        .filter(|&ni| !hide_failed || group.nodes[ni].delay != Delay::Timeout)
+                        .collect();
                     match sort {
                         ProxySort::Default => {}
                         ProxySort::Delay => {
@@ -226,9 +329,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 group.nodes[ni].name.to_lowercase()
                             });
                         }
-                    }
-                    if matches.is_empty() {
-                        continue;
                     }
                     shown_any = true;
                     let testing = app.core.testing.contains(&group.name);
@@ -252,10 +352,11 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                     group,
                                     open,
                                     testing,
+                                    sort,
+                                    hide_failed,
                                     accent: accent_line,
                                 },
-                                &mut toggle_group,
-                                &mut test_group,
+                                &mut events,
                             );
                             header_rect = Some(header.rect());
                             if open {
@@ -264,47 +365,61 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                     .opacity(reveal)
                                     .offset(0.0, (1.0 - reveal) * 6.0);
                                 ui.container(grid).children(|ui| {
-                                    ui.grid(228.0).w_fill().gap(8.0).children(|ui| {
-                                        for &ni in &matches {
-                                            let node = &group.nodes[ni];
-                                            let selected = selectable
-                                                && match group.kind {
-                                                    GroupKind::Selector => group.selected == ni,
-                                                    GroupKind::UrlTest => {
-                                                        !group.fixed.is_empty()
-                                                            && group.fixed == node.name
+                                    if matches.is_empty() {
+                                        ui.text("已隐藏全部失效节点").text_sm().muted();
+                                    } else {
+                                        ui.grid(228.0).w_fill().gap(8.0).children(|ui| {
+                                            for &ni in &matches {
+                                                let node = &group.nodes[ni];
+                                                let selected = selectable
+                                                    && match group.kind {
+                                                        GroupKind::Selector => {
+                                                            group.selected == ni
+                                                        }
+                                                        GroupKind::UrlTest => {
+                                                            !group.fixed.is_empty()
+                                                                && group.fixed == node.name
+                                                        }
+                                                        _ => false,
+                                                    };
+                                                let tile = ui.add(widgets::NodeTile {
+                                                    name: &node.name,
+                                                    proto: &node.proto,
+                                                    tags: &node.tags,
+                                                    delay: node.delay,
+                                                    selected,
+                                                    pinned: fixable && group.fixed == node.name,
+                                                    testing: app
+                                                        .core
+                                                        .testing_nodes
+                                                        .contains(&node.name),
+                                                    selectable,
+                                                });
+                                                let tile = if group.kind == GroupKind::Selector {
+                                                    tile
+                                                } else if fixable {
+                                                    if group.fixed == node.name {
+                                                        tile.tooltip("点击取消固定")
+                                                    } else {
+                                                        tile.tooltip("点击固定节点")
                                                     }
-                                                    _ => false,
-                                                };
-                                            let tile = ui.add(widgets::NodeTile {
-                                                name: &node.name,
-                                                proto: &node.proto,
-                                                tags: &node.tags,
-                                                delay: node.delay,
-                                                selected,
-                                                pinned: fixable && group.fixed == node.name,
-                                                testing: app
-                                                    .core
-                                                    .testing_nodes
-                                                    .contains(&node.name),
-                                                selectable,
-                                            });
-                                            let tile = if group.kind == GroupKind::Selector {
-                                                tile
-                                            } else if fixable {
-                                                if group.fixed == node.name {
-                                                    tile.tooltip("点击取消固定")
                                                 } else {
-                                                    tile.tooltip("点击固定节点")
+                                                    tile.tooltip("自动策略组由内核自动选择节点")
+                                                };
+                                                let response = tile.response();
+                                                if pending_locate.as_deref()
+                                                    == Some(group.name.as_str())
+                                                    && Some(ni) == current_index(group)
+                                                    && response.rect().h > 0.0
+                                                {
+                                                    locate_rect = Some(response.rect());
                                                 }
-                                            } else {
-                                                tile.tooltip("自动策略组由内核自动选择节点")
-                                            };
-                                            if tile.clicked() && selectable {
-                                                picked = Some((gi, ni));
+                                                if response.clicked() && selectable {
+                                                    picked = Some((gi, ni));
+                                                }
                                             }
-                                        }
-                                    });
+                                        });
+                                    }
                                 });
                             }
                         })
@@ -358,6 +473,13 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 {
                     let testing = app.core.testing.contains(&group.name);
                     let open = app.proxy_ui.expanded.contains(group.name.as_str());
+                    let sort = app
+                        .proxy_ui
+                        .group_sort
+                        .get(group.name.as_str())
+                        .copied()
+                        .unwrap_or(app.settings.proxy_sort);
+                    let hide_failed = app.proxy_ui.hide_failed.contains(group.name.as_str());
                     let left = geom.card.x - area.x;
                     let top = pinned_y - area.y;
                     let style = Style::column()
@@ -376,13 +498,42 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 group,
                                 open,
                                 testing,
+                                sort,
+                                hide_failed,
                                 accent: accent_line,
                             },
-                            &mut toggle_group,
-                            &mut test_group,
+                            &mut events,
                         );
                     });
                 }
+            }
+        }
+
+        if let Some(name) = &pending_locate {
+            if app.proxy_ui.locate_wait > 0 {
+                app.proxy_ui.locate_wait -= 1;
+                ui.request_repaint();
+            } else {
+                let current_offset = ui.scroll_offset(&scroll_resp);
+                let target = if let Some(rect) = locate_rect.filter(|rect| rect.h > 0.0) {
+                    let center = (viewport.h - rect.h) / 2.0;
+                    Some(current_offset + (rect.y - viewport.y) - center)
+                } else {
+                    geoms
+                        .iter()
+                        .find(|geom| {
+                            app.core
+                                .groups
+                                .get(geom.gi)
+                                .is_some_and(|group| group.name == *name)
+                        })
+                        .map(|geom| current_offset + (geom.card.y - viewport.y) - 8.0)
+                };
+                if let Some(target) = target {
+                    ui.set_scroll_offset(&scroll_resp, target.max(0.0));
+                }
+                app.proxy_ui.locate_group = None;
+                ui.request_repaint();
             }
         }
     });
@@ -390,14 +541,41 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     if test_all {
         app.core.test_all();
     }
-    if let Some(gi) = toggle_group {
+    if let Some(gi) = events.toggle {
         let name = app.core.groups[gi].name.clone();
         if !app.proxy_ui.expanded.remove(&name) {
             app.proxy_ui.expanded.insert(name);
         }
     }
-    if let Some(group) = test_group {
+    if let Some(group) = events.test {
         app.core.test_group(&group);
+    }
+    if let Some(gi) = events.sort {
+        let name = app.core.groups[gi].name.clone();
+        let current = app
+            .proxy_ui
+            .group_sort
+            .get(&name)
+            .copied()
+            .unwrap_or(app.settings.proxy_sort);
+        let next = cycle_sort(current);
+        app.proxy_ui.group_sort.insert(name.clone(), next);
+        app.settings.proxy_sort = next;
+        app.proxy_ui.expanded.insert(name);
+    }
+    if let Some(gi) = events.hide {
+        let name = app.core.groups[gi].name.clone();
+        if !app.proxy_ui.hide_failed.remove(&name) {
+            app.proxy_ui.hide_failed.insert(name.clone());
+        }
+        app.proxy_ui.expanded.insert(name);
+    }
+    if let Some(gi) = events.locate {
+        let name = app.core.groups[gi].name.clone();
+        app.proxy_ui.expanded.insert(name.clone());
+        app.proxy_ui.locate_group = Some(name);
+        app.proxy_ui.locate_wait = 1;
+        ui.request_repaint();
     }
     if let Some((gi, ni)) = picked {
         let (name, is_group) = {
