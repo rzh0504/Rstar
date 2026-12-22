@@ -15,14 +15,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let mut restart_core = false;
     ui.scroll().fill().children(|ui| {
         ui.column().w_fill().p(24.0).gap(16.0).children(|ui| {
-            widgets::page_header(ui, "仪表盘", "核心状态与代理概览", |ui| {
-                let label = if app.core.status.running {
-                    format!("内核已连接 · Concord {}", app.core.status.version)
-                } else {
-                    "内核未连接".to_string()
-                };
-                ui.text(label).text_sm().muted();
-            });
+            widgets::page_header(ui, "仪表盘", "核心状态与代理概览", |_ui| {});
 
             let total_conns = app.core.connections.len();
             let running = app.core.status.running;

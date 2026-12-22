@@ -643,7 +643,6 @@ impl Rstar {
     }
 
     fn sidebar(&mut self, ui: &mut Ui<'_>, radii: [f32; 4]) {
-        let conn_count = self.core.connections.len();
         let t = ui.theme();
         let scheme = self.active_scheme(&t);
         let local = theme::sidebar_theme(scheme, t);
@@ -669,14 +668,8 @@ impl Rstar {
                     .icon(Page::Profiles.icon());
 
                 sidebar_group_label(ui, "流量与规则");
-                if conn_count > 0 {
-                    ui.sidebar_item(&mut requested, Page::Connections, "连接")
-                        .icon(Page::Connections.icon())
-                        .badge(conn_count);
-                } else {
-                    ui.sidebar_item(&mut requested, Page::Connections, "连接")
-                        .icon(Page::Connections.icon());
-                }
+                ui.sidebar_item(&mut requested, Page::Connections, "连接")
+                    .icon(Page::Connections.icon());
                 ui.sidebar_item(&mut requested, Page::Rules, "规则")
                     .icon(Page::Rules.icon());
                 ui.sidebar_item(&mut requested, Page::Logs, "日志")
