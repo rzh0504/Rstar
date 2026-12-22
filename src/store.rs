@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use cpui::Appearance;
 
-use crate::app::Rstar;
+use crate::app::{ProxySort, Rstar};
 use crate::theme;
 
 pub fn config_dir() -> PathBuf {
@@ -69,6 +69,7 @@ pub fn fingerprint(app: &Rstar) -> u64 {
     core.allow_lan.hash(&mut hasher);
     core.system_proxy.hash(&mut hasher);
     s.proxy_bypass.trim().hash(&mut hasher);
+    s.proxy_sort.hash(&mut hasher);
     core.tun.hash(&mut hasher);
     s.watchdog.hash(&mut hasher);
     s.unified_delay.hash(&mut hasher);
@@ -94,6 +95,11 @@ pub fn serialize(app: &Rstar) -> String {
         .map_or("winc-night", |s| s.id);
     let core = &app.core.status;
     let s = &app.settings;
+    let proxy_sort = match s.proxy_sort {
+        ProxySort::Default => "default",
+        ProxySort::Delay => "delay",
+        ProxySort::Name => "name",
+    };
     format!(
         "appearance={appearance}\n\
          light_scheme={light}\n\
@@ -104,6 +110,7 @@ pub fn serialize(app: &Rstar) -> String {
          allow_lan={}\n\
          system_proxy={}\n\
          proxy_bypass={}\n\
+         proxy_sort={proxy_sort}\n\
          tun={}\n\
          watchdog={}\n\
          unified_delay={}\n\
@@ -186,6 +193,12 @@ pub fn apply(app: &mut Rstar, text: &str) {
             "proxy_bypass" => {
                 app.settings.proxy_bypass = crate::sysproxy::normalize_bypass(value);
             }
+            "proxy_sort" => match value {
+                "default" => app.settings.proxy_sort = ProxySort::Default,
+                "delay" => app.settings.proxy_sort = ProxySort::Delay,
+                "name" => app.settings.proxy_sort = ProxySort::Name,
+                _ => {}
+            },
             "tun" => {
                 if let Some(v) = parse_bool(value) {
                     app.core.status.tun = v;
@@ -265,6 +278,7 @@ mod tests {
         source.settings.global_hotkey = true;
         source.settings.unified_delay = false;
         source.settings.proxy_bypass = "localhost;*.local;10.*".into();
+        source.settings.proxy_sort = ProxySort::Name;
         source.core.status.mixed_port = 7899;
         source.core.status.tun = true;
         source.core.status.allow_lan = true;
@@ -290,6 +304,7 @@ mod tests {
         assert!(target.settings.global_hotkey);
         assert!(!target.settings.unified_delay);
         assert_eq!(target.settings.proxy_bypass, "localhost;*.local;10.*");
+        assert_eq!(target.settings.proxy_sort, ProxySort::Name);
         assert_eq!(target.core.status.mixed_port, 7899);
         assert!(target.core.status.tun);
         assert!(target.core.status.allow_lan);
@@ -319,11 +334,12 @@ mod tests {
         app.settings.ui_font_size = crate::app::DEFAULT_UI_FONT_SIZE;
         apply(
             &mut app,
-            "# comment\nlight_scheme=missing\nmixed_port=70000\ntun=maybe\nui_font_size=99\nunknown=1\n",
+            "# comment\nlight_scheme=missing\nmixed_port=70000\ntun=maybe\nui_font_size=99\nproxy_sort=unknown\nunknown=1\n",
         );
         assert_eq!(app.light_scheme, 1);
         assert_eq!(app.core.status.mixed_port, 7890);
         assert!(!app.core.status.tun);
         assert_eq!(app.settings.ui_font_size, crate::app::DEFAULT_UI_FONT_SIZE);
+        assert_eq!(app.settings.proxy_sort, ProxySort::Default);
     }
 }

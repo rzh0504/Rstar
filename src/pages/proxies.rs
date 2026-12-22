@@ -148,7 +148,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         .icon(IconName::Search)
                         .clearable()
                         .w(220.0);
-                    let mut sort_pick = app.proxy_ui.sort;
+                    let mut sort_pick = app.settings.proxy_sort;
                     let sort_changed = ui
                         .segmented(&mut sort_pick)
                         .small()
@@ -159,13 +159,13 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             group.item(ProxySort::Name, "名称");
                         });
                     if sort_changed {
-                        app.proxy_ui.sort = sort_pick;
+                        app.settings.proxy_sort = sort_pick;
                     }
                     ui.spacer();
                 });
 
                 let query = app.proxy_ui.query.trim().to_lowercase();
-                let sort = app.proxy_ui.sort;
+                let sort = app.settings.proxy_sort;
                 let filtering = !query.is_empty();
 
                 let mut shown_any = false;

@@ -91,7 +91,7 @@ impl LevelFilter {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Hash, Debug)]
 pub enum ProxySort {
     #[default]
     Default,
@@ -104,7 +104,6 @@ pub struct ProxyUi {
     pub query: String,
     /// Names of proxy groups the user expanded; groups start collapsed.
     pub expanded: HashSet<String>,
-    pub sort: ProxySort,
 }
 
 #[derive(Default)]
@@ -201,6 +200,7 @@ pub struct Settings {
     pub memory_limit: u32,
     pub unified_delay: bool,
     pub proxy_bypass: String,
+    pub proxy_sort: ProxySort,
     pub autostart: bool,
     pub start_minimized: bool,
     pub close_to_tray: bool,
@@ -216,6 +216,7 @@ impl Default for Settings {
             memory_limit: 48,
             unified_delay: true,
             proxy_bypass: crate::sysproxy::DEFAULT_BYPASS.to_string(),
+            proxy_sort: ProxySort::Default,
             autostart: false,
             start_minimized: false,
             close_to_tray: true,
