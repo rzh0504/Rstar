@@ -24,6 +24,7 @@ use crate::model::*;
 
 const TEST_URL: &str = "http://www.gstatic.com/generate_204";
 const TEST_TIMEOUT_MS: u32 = 5000;
+const MAX_CLOSED_CONNECTIONS: usize = 500;
 const BUILTIN_PROXIES: [&str; 6] = [
     "DIRECT",
     "REJECT",
@@ -194,6 +195,7 @@ pub struct Core {
     pub groups: Vec<ProxyGroup>,
     pub profiles: Vec<Profile>,
     pub connections: Vec<Connection>,
+    pub closed_connections: VecDeque<ClosedConnection>,
     pub rules: Vec<RuleEntry>,
     pub rules_version: u64,
     pub logs: VecDeque<LogLine>,
@@ -240,6 +242,7 @@ impl Core {
             groups: Vec::new(),
             profiles: Vec::new(),
             connections: Vec::new(),
+            closed_connections: VecDeque::new(),
             rules: Vec::new(),
             rules_version: 0,
             logs: VecDeque::new(),
@@ -268,7 +271,8 @@ impl Core {
         self.stop_runtime();
         self.testing.clear();
         self.testing_nodes.clear();
-        self.connections.clear();
+        let old = std::mem::take(&mut self.connections);
+        self.archive_closed(old, now_unix());
         for profile in &mut self.profiles {
             profile.updating = false;
         }
@@ -512,7 +516,8 @@ impl Core {
                     self.status.running = false;
                     self.testing.clear();
                     self.testing_nodes.clear();
-                    self.connections.clear();
+                    let old = std::mem::take(&mut self.connections);
+                    self.archive_closed(old, now_unix());
                     if !reason.is_empty() {
                         notices.push(Notice {
                             message: reason,
@@ -545,6 +550,15 @@ impl Core {
                     items,
                     memory_bytes,
                 } => {
+                    let now = now_unix();
+                    let old = std::mem::take(&mut self.connections);
+                    let closed: Vec<Connection> = {
+                        let active: HashSet<&str> = items.iter().map(|c| c.id.as_str()).collect();
+                        old.into_iter()
+                            .filter(|c| !active.contains(c.id.as_str()))
+                            .collect()
+                    };
+                    self.archive_closed(closed, now);
                     self.connections = items;
                     if memory_bytes > 0 {
                         self.memory_mb = memory_bytes as f32 / (1024.0 * 1024.0);
@@ -874,9 +888,22 @@ impl Core {
         spawn_test_task(shared, groups, nodes);
     }
 
+    fn archive_closed(&mut self, conns: impl IntoIterator<Item = Connection>, now: u64) {
+        for conn in conns {
+            self.closed_connections.push_back(ClosedConnection {
+                conn,
+                closed_secs: now,
+            });
+        }
+        while self.closed_connections.len() > MAX_CLOSED_CONNECTIONS {
+            self.closed_connections.pop_front();
+        }
+    }
+
     pub fn close_connection(&mut self, id: &str) {
         if let Some(pos) = self.connections.iter().position(|c| c.id == id) {
-            self.connections.remove(pos);
+            let conn = self.connections.remove(pos);
+            self.archive_closed(std::iter::once(conn), now_unix());
         }
         let id = id.to_string();
         self.spawn(move |shared| {
@@ -890,7 +917,8 @@ impl Core {
     }
 
     pub fn close_all_connections(&mut self) {
-        self.connections.clear();
+        let conns = std::mem::take(&mut self.connections);
+        self.archive_closed(conns, now_unix());
         self.spawn(move |shared| {
             if let Err(e) = shared.api.close_all_connections() {
                 shared.emit(Event::Toast {
@@ -2421,5 +2449,41 @@ mod tests {
         assert_eq!(parse_node_delay(&zero).unwrap(), Delay::Timeout);
         assert_eq!(parse_node_delay(&err).unwrap(), Delay::Timeout);
         assert!(parse_node_delay(&malformed).is_err());
+    }
+
+    fn test_connection(id: &str, start_secs: u64) -> Connection {
+        Connection {
+            id: id.to_string(),
+            host: "example.com".into(),
+            dest: "1.2.3.4:443".into(),
+            net: Net::Tcp,
+            rule: "MATCH".into(),
+            chain: "Proxy".into(),
+            process: String::new(),
+            up: 0,
+            down: 0,
+            start_secs,
+        }
+    }
+
+    #[test]
+    fn archives_closed_connections_in_ring_buffer() {
+        let mut core = Core::new_for_test();
+        core.connections.push(test_connection("a", 100));
+        core.close_connection("a");
+        assert!(core.connections.is_empty());
+        assert_eq!(core.closed_connections.len(), 1);
+        let closed = &core.closed_connections[0];
+        assert_eq!(closed.conn.id, "a");
+        assert!(closed.closed_secs >= 100);
+
+        let mut core = Core::new_for_test();
+        let many: Vec<Connection> = (0..MAX_CLOSED_CONNECTIONS + 5)
+            .map(|i| test_connection(&i.to_string(), 0))
+            .collect();
+        core.archive_closed(many, 10);
+        assert_eq!(core.closed_connections.len(), MAX_CLOSED_CONNECTIONS);
+        assert_eq!(core.closed_connections[0].conn.id, "5");
+        assert_eq!(core.closed_connections[0].duration(), 10);
     }
 }

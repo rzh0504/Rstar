@@ -139,10 +139,19 @@ impl EditorState {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConnView {
+    #[default]
+    Active,
+    Closed,
+}
+
 #[derive(Default)]
 pub struct ConnUi {
     pub query: String,
     pub net: NetFilter,
+    pub view: ConnView,
+    pub sort: Option<Sort>,
     pub selected: Option<String>,
     pub detail: Option<String>,
 }

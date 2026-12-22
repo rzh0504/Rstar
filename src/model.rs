@@ -201,6 +201,18 @@ impl Connection {
     }
 }
 
+#[derive(Clone)]
+pub struct ClosedConnection {
+    pub conn: Connection,
+    pub closed_secs: u64,
+}
+
+impl ClosedConnection {
+    pub fn duration(&self) -> u64 {
+        self.closed_secs.saturating_sub(self.conn.start_secs)
+    }
+}
+
 #[derive(PartialEq, Eq)]
 pub struct RuleEntry {
     pub kind: String,
