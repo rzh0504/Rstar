@@ -176,12 +176,14 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 };
                                 ui.column().w_fill().gap(5.0).children(|ui| {
                                     ui.row().w_fill().justify_between().children(|ui| {
-                                        ui.text(format!(
-                                            "已用 {}",
-                                            fmt_bytes(profile.used_bytes)
-                                        ))
-                                        .text_sm()
-                                        .muted();
+                                        if profile.used_bytes > 0 || !profile.unlimited() {
+                                            ui.text(format!(
+                                                "已用 {}",
+                                                fmt_bytes(profile.used_bytes)
+                                            ))
+                                            .text_sm()
+                                            .muted();
+                                        }
                                         if profile.unlimited() {
                                             ui.text("不限流量").text_sm().muted();
                                         } else {
@@ -193,7 +195,9 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                             .muted();
                                         }
                                     });
-                                    ui.progress(fraction).aria_label("流量使用");
+                                    if !profile.unlimited() {
+                                        ui.progress(fraction).aria_label("流量使用");
+                                    }
                                 });
                             },
                         );

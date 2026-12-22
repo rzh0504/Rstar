@@ -551,17 +551,12 @@ pub fn download(url: &str, tmp_dir: &Path) -> Result<Download, String> {
 }
 
 fn parse_download_headers(text: &str) -> (Option<String>, u64, u64, Option<u32>) {
-    let blocks: Vec<&str> = text
-        .split("\r\n\r\n")
-        .filter(|block| block.contains("HTTP/"))
-        .collect();
-    let block = blocks.last().copied().unwrap_or(text);
     let mut title: Option<String> = None;
     let mut disposition_name: Option<String> = None;
     let mut used = 0u64;
     let mut total = 0u64;
     let mut interval: Option<u32> = None;
-    for line in block.lines() {
+    for line in text.lines() {
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
@@ -796,6 +791,14 @@ mod tests {
         assert_eq!(used, 3 * 1024 * 1024);
         assert_eq!(total, 1024 * 1024 * 1024);
         assert_eq!(interval, Some(12));
+    }
+
+    #[test]
+    fn keeps_userinfo_from_redirect_response() {
+        let headers = "HTTP/1.1 302 Found\r\nsubscription-userinfo: upload=100; download=200; total=1000000\r\nLocation: /x\r\n\r\nHTTP/1.1 200 OK\r\ncontent-type: text/yaml\r\n\r\n";
+        let (_, used, total, _) = parse_download_headers(headers);
+        assert_eq!(used, 300);
+        assert_eq!(total, 1000000);
     }
 
     #[test]
