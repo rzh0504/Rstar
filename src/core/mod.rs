@@ -2206,7 +2206,7 @@ fn spawn_test_task(shared: Arc<Shared>, groups: Vec<String>, nodes: Vec<String>)
 }
 
 fn probe_node_delay(api: &Api, node: &str) -> Result<Delay, String> {
-    match api.proxy_delay(node, TEST_TIMEOUT_MS, TEST_URL) {
+    retry_timeout(|| match api.proxy_delay(node, TEST_TIMEOUT_MS, TEST_URL) {
         Ok(value) => parse_node_delay(&value),
         Err(message) => {
             if is_transport_error(&message) {
@@ -2215,6 +2215,13 @@ fn probe_node_delay(api: &Api, node: &str) -> Result<Delay, String> {
                 Ok(Delay::Timeout)
             }
         }
+    })
+}
+
+fn retry_timeout(mut probe: impl FnMut() -> Result<Delay, String>) -> Result<Delay, String> {
+    match probe()? {
+        Delay::Timeout => probe(),
+        delay => Ok(delay),
     }
 }
 
@@ -2485,5 +2492,38 @@ mod tests {
         assert_eq!(core.closed_connections.len(), MAX_CLOSED_CONNECTIONS);
         assert_eq!(core.closed_connections[0].conn.id, "5");
         assert_eq!(core.closed_connections[0].duration(), 10);
+    }
+
+    #[test]
+    fn retries_timeout_once() {
+        let mut calls = 0;
+        let delay = retry_timeout(|| {
+            calls += 1;
+            if calls == 1 {
+                Ok(Delay::Timeout)
+            } else {
+                Ok(Delay::Ms(88))
+            }
+        })
+        .unwrap();
+        assert_eq!(delay, Delay::Ms(88));
+        assert_eq!(calls, 2);
+
+        let mut calls = 0;
+        let delay = retry_timeout(|| {
+            calls += 1;
+            Ok(Delay::Timeout)
+        })
+        .unwrap();
+        assert_eq!(delay, Delay::Timeout);
+        assert_eq!(calls, 2);
+
+        let mut calls = 0;
+        let result: Result<Delay, String> = retry_timeout(|| {
+            calls += 1;
+            Err("fatal".into())
+        });
+        assert!(result.is_err());
+        assert_eq!(calls, 1);
     }
 }

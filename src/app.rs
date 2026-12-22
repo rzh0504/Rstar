@@ -91,11 +91,24 @@ impl LevelFilter {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProxySort {
+    #[default]
+    Default,
+    Delay,
+    Name,
+}
+
 #[derive(Default)]
 pub struct ProxyUi {
     pub query: String,
     /// Names of proxy groups the user expanded; groups start collapsed.
     pub expanded: HashSet<String>,
+    pub sort: ProxySort,
+    /// Protocol label filter; empty means all protocols.
+    pub proto: String,
+    /// Maximum delay in ms; 0 means all delays.
+    pub delay_limit: u32,
 }
 
 #[derive(Default)]
