@@ -289,6 +289,20 @@ mod tests {
     }
 
     #[test]
+    fn round_trips_light_appearance() {
+        let mut source = Rstar::new();
+        source.appearance = Appearance::Light;
+        source.light_scheme = 2;
+        let text = serialize(&source);
+        let mut target = Rstar::new();
+        target.appearance = Appearance::Dark;
+        target.light_scheme = 0;
+        apply(&mut target, &text);
+        assert_eq!(target.appearance, Appearance::Light);
+        assert_eq!(target.light_scheme, 2);
+    }
+
+    #[test]
     fn ignores_unknown_or_invalid_lines() {
         let mut app = Rstar::new();
         app.light_scheme = 1;

@@ -234,6 +234,7 @@ pub struct Rstar {
     anim_page: Page,
     page_anim_epoch: u64,
     page_anim_seed: bool,
+    appearance_synced: bool,
     pub core: Core,
     pub settings: Settings,
     pub settings_ui: SettingsUi,
@@ -271,6 +272,7 @@ impl Rstar {
             anim_page: Page::Dashboard,
             page_anim_epoch: 0,
             page_anim_seed: false,
+            appearance_synced: false,
             core: Core::new(),
             settings: Settings::default(),
             settings_ui: SettingsUi::default(),
@@ -729,6 +731,12 @@ impl App for Rstar {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.core.attach_waker(ui.waker());
         self.drain_core();
+        if !self.appearance_synced {
+            self.appearance_synced = true;
+            let (light, dark) = self.themes();
+            ui.set_themes(light, dark);
+            ui.set_appearance(self.appearance);
+        }
         if ui.window() == pages::editor::window() {
             pages::editor::show_window(self, ui);
             return;

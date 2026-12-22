@@ -37,6 +37,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         });
                     if changed {
                         ui.set_appearance(app.appearance);
+                        app.persist_prefs();
                     }
                 });
                 widgets::row_divider(ui);
@@ -437,6 +438,7 @@ fn scheme_block(ui: &mut Ui<'_>, app: &mut Rstar, dark: bool, accent_line: Color
         }
         let (light, dark_theme) = app.themes();
         ui.set_themes(light, dark_theme);
+        app.persist_prefs();
     }
 }
 
