@@ -3,6 +3,9 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -78,6 +81,116 @@ fn save_snapshot(snapshot: &Snapshot) {
     }
 }
 
+struct GuardState {
+    enabled: bool,
+    port: u16,
+    bypass: String,
+    stop: bool,
+}
+
+struct Guard {
+    shared: Arc<(Mutex<GuardState>, Condvar)>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Guard {
+    fn spawn() -> Option<Guard> {
+        if !cfg!(windows) {
+            return None;
+        }
+        let shared = Arc::new((
+            Mutex::new(GuardState {
+                enabled: false,
+                port: 0,
+                bypass: String::new(),
+                stop: false,
+            }),
+            Condvar::new(),
+        ));
+        let loop_shared = shared.clone();
+        let thread = thread::Builder::new()
+            .name("rstar-proxy-guard".into())
+            .stack_size(128 * 1024)
+            .spawn(move || guard_loop(loop_shared))
+            .ok()?;
+        Some(Guard {
+            shared,
+            thread: Some(thread),
+        })
+    }
+
+    fn update(&self, enabled: bool, port: u16, bypass: &str) {
+        let (lock, ready) = &*self.shared;
+        if let Ok(mut state) = lock.lock() {
+            state.enabled = enabled;
+            state.port = port;
+            state.bypass.clear();
+            state.bypass.push_str(bypass);
+            ready.notify_all();
+        }
+    }
+
+    fn disable(&self) {
+        let (lock, ready) = &*self.shared;
+        if let Ok(mut state) = lock.lock() {
+            state.enabled = false;
+            ready.notify_all();
+        }
+    }
+
+    fn stop(mut self) {
+        let (lock, ready) = &*self.shared;
+        if let Ok(mut state) = lock.lock() {
+            state.enabled = false;
+            state.stop = true;
+            ready.notify_all();
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn guard_loop(shared: Arc<(Mutex<GuardState>, Condvar)>) {
+    let (lock, ready) = &*shared;
+    let mut state = match lock.lock() {
+        Ok(state) => state,
+        Err(_) => return,
+    };
+    loop {
+        if state.stop {
+            return;
+        }
+        if !state.enabled {
+            state = match ready.wait(state) {
+                Ok(state) => state,
+                Err(_) => return,
+            };
+            continue;
+        }
+        let (next, _) = match ready.wait_timeout(state, Duration::from_secs(2)) {
+            Ok(result) => result,
+            Err(_) => return,
+        };
+        state = next;
+        if state.stop {
+            return;
+        }
+        if !state.enabled {
+            continue;
+        }
+        let server = format!("127.0.0.1:{}", state.port);
+        let intact = winutil::reg_get_u32(INTERNET_SETTINGS, "ProxyEnable") == Some(1)
+            && winutil::reg_get_str(INTERNET_SETTINGS, "ProxyServer").as_deref()
+                == Some(server.as_str())
+            && winutil::reg_get_str(INTERNET_SETTINGS, "ProxyOverride").as_deref()
+                == Some(state.bypass.as_str());
+        if !intact {
+            let _ = apply(state.port, &state.bypass);
+        }
+    }
+}
+
 pub struct SystemProxy {
     applied_port: Option<u16>,
     applied_bypass: Option<String>,
@@ -85,6 +198,7 @@ pub struct SystemProxy {
     failed_port: Option<u16>,
     failed_bypass: Option<String>,
     restore_failed: bool,
+    guard: Option<Guard>,
 }
 
 impl SystemProxy {
@@ -96,6 +210,7 @@ impl SystemProxy {
             failed_port: None,
             failed_bypass: None,
             restore_failed: false,
+            guard: Guard::spawn(),
         }
     }
 
@@ -108,6 +223,7 @@ impl SystemProxy {
             failed_port: None,
             failed_bypass: None,
             restore_failed: false,
+            guard: None,
         }
     }
 
@@ -147,6 +263,9 @@ impl SystemProxy {
                     self.applied_bypass = Some(bypass.to_string());
                     self.failed_port = None;
                     self.failed_bypass = None;
+                    if let Some(guard) = &self.guard {
+                        guard.update(true, port, bypass);
+                    }
                     Ok(if first {
                         SyncOutcome::Applied
                     } else {
@@ -160,6 +279,9 @@ impl SystemProxy {
                 }
             }
         } else {
+            if let Some(guard) = &self.guard {
+                guard.disable();
+            }
             if self.applied_port.is_none() && self.snapshot.is_none() {
                 return Ok(SyncOutcome::Unchanged);
             }
@@ -204,6 +326,9 @@ impl SystemProxy {
 impl Drop for SystemProxy {
     fn drop(&mut self) {
         self.restore();
+        if let Some(guard) = self.guard.take() {
+            guard.stop();
+        }
     }
 }
 
