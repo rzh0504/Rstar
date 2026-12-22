@@ -145,6 +145,7 @@ fn mode_card(app: &mut Rstar, ui: &mut Ui<'_>) {
         });
         if sys_changed {
             app.core.status.system_proxy = system_proxy;
+            app.persist_prefs();
         }
 
         let mut tun = app.core.status.tun;
@@ -154,6 +155,7 @@ fn mode_card(app: &mut Rstar, ui: &mut Ui<'_>) {
         });
         if tun_changed {
             app.core.set_tun(tun);
+            app.persist_prefs();
         }
     });
 }

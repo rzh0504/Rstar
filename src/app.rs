@@ -420,7 +420,7 @@ impl Rstar {
         }
     }
 
-    fn persist_prefs(&mut self) {
+    pub fn persist_prefs(&mut self) {
         let hash = store::fingerprint(self);
         if hash != self.last_saved {
             let snapshot = store::serialize(self);

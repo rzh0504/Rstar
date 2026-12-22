@@ -119,7 +119,9 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 }
                 widgets::row_divider(ui);
                 // Applied/restored by the shell at the end of the frame.
-                switch_row(ui, &mut app.core.status.system_proxy, "系统代理", None);
+                if switch_row(ui, &mut app.core.status.system_proxy, "系统代理", None) {
+                    app.persist_prefs();
+                }
                 widgets::row_divider(ui);
                 if switch_row(
                     ui,
@@ -128,6 +130,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     Some("接管全部流量，需要管理员权限"),
                 ) {
                     app.core.set_tun(app.core.status.tun);
+                    app.persist_prefs();
                 }
             });
 
