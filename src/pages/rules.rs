@@ -1,7 +1,6 @@
 use cpui::{Align, IconName, SortDirection, TableColumn, Ui};
 
 use crate::app::Rstar;
-use crate::model::fmt_hits;
 use crate::widgets;
 
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
@@ -50,8 +49,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     let (ra, rb) = (&app.core.rules[a], &app.core.rules[b]);
                     let ord = match sort.column {
                         1 => ra.kind.cmp(&rb.kind),
-                        3 => ra.target.cmp(&rb.target),
-                        _ => ra.hits.cmp(&rb.hits),
+                        _ => ra.target.cmp(&rb.target),
                     };
                     if sort.direction == SortDirection::Descending {
                         ord.reverse()
@@ -82,7 +80,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             TableColumn::new("类型").w(150.0).sortable(),
             TableColumn::new("内容").w_fill(),
             TableColumn::new("目标").w(140.0).sortable(),
-            TableColumn::new("命中").w(84.0).align(Align::End).sortable(),
         ];
 
         let t = ui.theme();
@@ -108,15 +105,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     };
                     ui.text(&rule.target).text_sm().text_color(color);
                 });
-                let hits = if rule.hits > 0 {
-                    fmt_hits(rule.hits)
-                } else {
-                    "—".to_string()
-                };
-                let el = row.text(hits).text_sm().tabular_nums(true);
-                if rule.hits == 0 {
-                    el.muted();
-                }
             });
         app.rule_ui.selected = if response.sort_changed() { None } else { selected };
         app.rule_ui.shown = shown;

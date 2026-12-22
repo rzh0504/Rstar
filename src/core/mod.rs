@@ -1970,11 +1970,6 @@ fn parse_rules(value: &Value) -> Vec<RuleEntry> {
         let kind = rule_kind_label(item.get("type").and_then(Value::as_str).unwrap_or(""));
         let payload = item.get("payload").and_then(Value::as_str).unwrap_or("");
         let target = item.get("proxy").and_then(Value::as_str).unwrap_or("");
-        let hits = item
-            .pointer("/extra/hitCount")
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-            .min(u64::from(u32::MAX)) as u32;
         out.push(RuleEntry {
             kind,
             payload: if payload.is_empty() {
@@ -1983,7 +1978,6 @@ fn parse_rules(value: &Value) -> Vec<RuleEntry> {
                 payload.to_string()
             },
             target: target.to_string(),
-            hits,
         });
     }
     out

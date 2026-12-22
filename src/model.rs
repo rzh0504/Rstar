@@ -206,7 +206,6 @@ pub struct RuleEntry {
     pub kind: String,
     pub payload: String,
     pub target: String,
-    pub hits: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -424,14 +423,6 @@ pub fn fmt_duration(secs: u64) -> String {
         format!("{h}:{m:02}:{s:02}")
     } else {
         format!("{m:02}:{s:02}")
-    }
-}
-
-pub fn fmt_hits(n: u32) -> String {
-    if n >= 1000 {
-        format!("{:.1}k", f64::from(n) / 1000.0)
-    } else {
-        n.to_string()
     }
 }
 
