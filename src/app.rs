@@ -467,6 +467,7 @@ impl Rstar {
         if self.shutdown_done {
             return;
         }
+        self.persist_prefs();
         self.shutdown_done = true;
         self.sys_proxy.restore();
         self.core.shutdown();

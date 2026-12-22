@@ -935,34 +935,18 @@ impl Core {
     pub fn set_tun(&mut self, on: bool) {
         self.status.tun = on;
         self.enqueue_config(move |shared| {
-            let body = serde_json::json!({ "tun": { "enable": on } }).to_string();
-            match shared.api.patch_configs(&body) {
+            match set_tun_enabled(&shared, on) {
                 Ok(()) => {
-                    if on {
-                        thread::sleep(Duration::from_millis(400));
-                    }
-                    match shared.api.get("/configs") {
-                        Ok(value) => {
-                            let cfg = parse_configs(&value);
-                            let actual = cfg.tun;
-                            shared.emit(Event::Configs(cfg));
-                            shared.update_runtime(|rt| rt.tun = actual);
-                            if on && !actual {
-                                shared.emit(Event::Toast {
-                                    message: "TUN 模式启动失败，可能需要管理员权限".into(),
-                                    kind: NoticeKind::Error,
-                                });
-                            }
-                        }
-                        Err(e) => shared.emit(Event::Toast {
-                            message: format!("读取内核配置失败：{e}"),
-                            kind: NoticeKind::Error,
-                        }),
+                    if let Ok(value) = shared.api.get("/configs") {
+                        let cfg = parse_configs(&value);
+                        let actual = cfg.tun;
+                        shared.emit(Event::Configs(cfg));
+                        shared.update_runtime(|rt| rt.tun = actual);
                     }
                 }
-                Err(e) => {
+                Err(message) => {
                     shared.emit(Event::Toast {
-                        message: format!("TUN 模式切换失败：{e}"),
+                        message,
                         kind: NoticeKind::Error,
                     });
                     refresh_configs_quiet(&shared);
@@ -1396,17 +1380,7 @@ impl Core {
             shared.stop.store(true, Ordering::Relaxed);
             let tun_active = self.status.tun || shared.runtime().tun;
             if tun_active && self.status.running {
-                let body = serde_json::json!({ "tun": { "enable": false } }).to_string();
-                if shared.api.patch_configs(&body).is_ok() {
-                    for _ in 0..20 {
-                        thread::sleep(Duration::from_millis(25));
-                        if let Ok(value) = shared.api.get("/configs")
-                            && !parse_configs(&value).tun
-                        {
-                            break;
-                        }
-                    }
-                }
+                let _ = set_tun_enabled(&shared, false);
             }
             let mut guard = match shared.child.lock() {
                 Ok(guard) => guard,
@@ -1761,9 +1735,14 @@ fn spawn_poller(shared: Arc<Shared>) {
                 Ok(mut sync) => {
                     let rt = shared.runtime();
                     if rt.tun != sync.configs.tun {
-                        let body =
-                            serde_json::json!({ "tun": { "enable": rt.tun } }).to_string();
-                        let _ = shared.api.patch_configs(&body);
+                        if let Err(message) = set_tun_enabled(&shared, rt.tun)
+                            && rt.tun
+                        {
+                            shared.emit(Event::Toast {
+                                message,
+                                kind: NoticeKind::Error,
+                            });
+                        }
                         if let Ok(value) = shared.api.get("/configs") {
                             sync.configs = parse_configs(&value);
                         }
@@ -2324,10 +2303,27 @@ fn apply_profile_yaml_locked(
     let body = serde_json::json!({ "path": path_text }).to_string();
     shared.api.put_configs(&body)?;
     if rt.tun {
-        let body = serde_json::json!({ "tun": { "enable": true } }).to_string();
-        let _ = shared.api.patch_configs(&body);
+        let _ = set_tun_enabled(shared, true);
     }
     Ok(())
+}
+
+fn set_tun_enabled(shared: &Shared, enable: bool) -> Result<(), String> {
+    let body = serde_json::json!({ "tun": { "enable": enable } }).to_string();
+    shared.api.patch_configs(&body)?;
+    for _ in 0..20 {
+        thread::sleep(Duration::from_millis(25));
+        if let Ok(value) = shared.api.get("/configs")
+            && parse_configs(&value).tun == enable
+        {
+            return Ok(());
+        }
+    }
+    Err(if enable {
+        "TUN 模式启动失败，可能需要管理员权限".into()
+    } else {
+        "TUN 模式关闭失败".into()
+    })
 }
 
 fn download_into_profile(
