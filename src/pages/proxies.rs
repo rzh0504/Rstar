@@ -282,6 +282,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                                 tags: &node.tags,
                                                 delay: node.delay,
                                                 selected,
+                                                pinned: fixable && group.fixed == node.name,
                                                 testing: app
                                                     .core
                                                     .testing_nodes

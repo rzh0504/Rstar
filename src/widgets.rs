@@ -289,6 +289,7 @@ pub struct NodeTile<'a> {
     pub tags: &'a [&'static str],
     pub delay: Delay,
     pub selected: bool,
+    pub pinned: bool,
     pub testing: bool,
     pub selectable: bool,
 }
@@ -313,6 +314,7 @@ impl Widget for NodeTile<'_> {
         let proto = self.proto;
         let tags = self.tags;
         let delay = self.delay;
+        let pinned = self.pinned;
         let testing = self.testing;
         let selectable = self.selectable;
         let layout_theme = ui.theme();
@@ -401,6 +403,15 @@ impl Widget for NodeTile<'_> {
                     badge_text,
                 );
                 x += pill_w + badge_gap;
+            }
+
+            if pinned {
+                let pin = 10.5 * scale;
+                p.icon(
+                    IconName::Pin,
+                    Rect::new(w - pad - pin, 4.0 * scale, pin, pin),
+                    t.foreground.alpha(0.78),
+                );
             }
         });
         let hovered = r.hovered() && selectable;
