@@ -158,14 +158,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 };
                                 ui.column().w_fill().gap(5.0).children(|ui| {
                                     ui.row().w_fill().justify_between().children(|ui| {
-                                        if profile.used_bytes > 0 || !profile.unlimited() {
-                                            ui.text(format!(
-                                                "已用 {}",
-                                                fmt_bytes(profile.used_bytes)
-                                            ))
-                                            .text_sm()
-                                            .muted();
-                                        }
+                                        ui.text(format!(
+                                            "已用 {}",
+                                            fmt_bytes(profile.used_bytes)
+                                        ))
+                                        .text_sm()
+                                        .muted();
                                         if profile.unlimited() {
                                             ui.text("不限流量").text_sm().muted();
                                         } else {
