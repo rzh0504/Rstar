@@ -112,16 +112,14 @@ pub fn row_divider(ui: &mut Ui<'_>) {
     });
 }
 
-/// A row of a settings group: the title (with an info icon carrying `tip` as a tooltip, and a
-/// "恢复默认" link when `modified`) and `control` on the right. Hovering fills a rounded row.
-/// Returns true when reset was clicked.
+/// A row of a settings group: the title (with an info icon carrying `tip` as a tooltip) and
+/// `control` on the right. Hovering fills a rounded row.
 pub fn setting_row(
     ui: &mut Ui<'_>,
     title: &str,
     tip: Option<&str>,
-    modified: bool,
     control: impl FnOnce(&mut Ui<'_>),
-) -> bool {
+) {
     let t = ui.theme();
     let (_, hover, _) = group_colors(&t);
     let row = Style::row()
@@ -132,13 +130,9 @@ pub fn setting_row(
         .items_center()
         .justify_between()
         .rounded(t.radius_lg + GROUP_RADIUS_BONUS - GROUP_PAD);
-    let mut reset = false;
     ui.container(row).hover(|s| s.bg(hover)).children(|ui| {
         ui.row().gap(6.0).items_center().children(|ui| {
             ui.text(title);
-            if modified && ui.button("恢复默认").link().small().clicked() {
-                reset = true;
-            }
             if let Some(tip) = tip {
                 ui.icon(IconName::Info)
                     .size(14.0)
@@ -148,7 +142,6 @@ pub fn setting_row(
         });
         ui.row().gap(8.0).items_center().children(control);
     });
-    reset
 }
 
 fn star_path(cx: f32, cy: f32, r: f32) -> Path {
