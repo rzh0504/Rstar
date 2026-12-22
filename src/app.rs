@@ -103,6 +103,7 @@ pub enum ProxySort {
 pub struct ProxyUi {
     /// Names of proxy groups the user expanded; groups start collapsed.
     pub expanded: HashSet<String>,
+    pub mode_seen: Option<crate::model::Mode>,
 }
 
 #[derive(Default)]
@@ -200,6 +201,7 @@ pub struct Settings {
     pub unified_delay: bool,
     pub proxy_bypass: String,
     pub proxy_sort: ProxySort,
+    pub auto_switch_group: bool,
     pub autostart: bool,
     pub start_minimized: bool,
     pub close_to_tray: bool,
@@ -216,6 +218,7 @@ impl Default for Settings {
             unified_delay: true,
             proxy_bypass: crate::sysproxy::DEFAULT_BYPASS.to_string(),
             proxy_sort: ProxySort::Default,
+            auto_switch_group: true,
             autostart: false,
             start_minimized: false,
             close_to_tray: true,

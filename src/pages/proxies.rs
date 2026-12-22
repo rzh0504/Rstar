@@ -1,7 +1,7 @@
 use cpui::{Color, IconName, Motion, Rect, Style, Ui};
 
 use crate::app::{ProxySort, Rstar};
-use crate::model::{Delay, GroupKind, ProxyGroup};
+use crate::model::{Delay, GroupKind, Mode, ProxyGroup};
 use crate::widgets;
 
 fn delay_rank(delay: Delay) -> (u8, u32) {
@@ -111,6 +111,59 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let any_testing = !app.core.testing.is_empty();
     let t = ui.theme();
     let accent_line = app.accent_line(&t);
+    let mode = app.core.status.mode;
+    if app.proxy_ui.mode_seen != Some(mode) {
+        app.proxy_ui.mode_seen = Some(mode);
+        if mode == Mode::Global {
+            app.proxy_ui.expanded.insert("GLOBAL".to_string());
+            if let Some(global) = app.core.groups.iter().find(|group| group.name == "GLOBAL")
+                && let Some(current) = global.current()
+                && current.proto == "分组"
+            {
+                app.proxy_ui.expanded.insert(current.name.clone());
+            }
+        }
+    }
+    let global_idx = app.core.groups.iter().position(|group| group.name == "GLOBAL");
+    let display_groups: Vec<usize> = if mode == Mode::Global {
+        if let Some(global_idx) = global_idx {
+            let mut list = vec![global_idx];
+            if let Some(current) = app.core.groups[global_idx].current()
+                && current.proto == "分组"
+                && let Some(sub_idx) = app
+                    .core
+                    .groups
+                    .iter()
+                    .position(|group| group.name == current.name && group.name != "GLOBAL")
+            {
+                list.push(sub_idx);
+            }
+            list
+        } else {
+            app.core
+                .groups
+                .iter()
+                .enumerate()
+                .filter(|(_, group)| group.name != "GLOBAL")
+                .map(|(i, _)| i)
+                .collect()
+        }
+    } else {
+        let mut list: Vec<usize> = app
+            .core
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(_, group)| group.name != "GLOBAL")
+            .map(|(i, _)| i)
+            .collect();
+        if list.is_empty()
+            && let Some(global_idx) = global_idx
+        {
+            list.push(global_idx);
+        }
+        list
+    };
 
     let mut test_group: Option<String> = None;
     let mut picked: Option<(usize, usize)> = None;
@@ -158,7 +211,8 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
 
                 let sort = app.settings.proxy_sort;
                 let mut shown_any = false;
-                for (gi, group) in app.core.groups.iter().enumerate() {
+                for &gi in &display_groups {
+                    let group = &app.core.groups[gi];
                     let mut matches: Vec<usize> = (0..group.nodes.len()).collect();
                     match sort {
                         ProxySort::Default => {}
@@ -250,9 +304,15 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 }
 
                 if !shown_any {
-                    ui.empty("还没有代理组")
-                        .icon(IconName::Layers)
-                        .description("导入包含 proxy-groups 的订阅，或在配置文件中定义代理组。");
+                    if app.core.groups.is_empty() {
+                        ui.empty("还没有代理组")
+                            .icon(IconName::Layers)
+                            .description("导入包含 proxy-groups 的订阅，或在配置文件中定义代理组。");
+                    } else {
+                        ui.empty("没有可显示的代理组")
+                            .icon(IconName::Layers)
+                            .description("当前代理模式下没有可显示的代理分组。");
+                    }
                 }
             });
         });
@@ -321,9 +381,41 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         app.core.test_group(&group);
     }
     if let Some((gi, ni)) = picked {
-        let name = app.core.groups[gi].nodes[ni].name.clone();
+        let (name, is_group) = {
+            let node = &app.core.groups[gi].nodes[ni];
+            (node.name.clone(), node.proto == "分组")
+        };
         let group_name = app.core.groups[gi].name.clone();
+        let mode = app.core.status.mode;
         app.core.groups[gi].selected = ni;
         app.core.select_proxy(&group_name, &name);
+        if group_name == "GLOBAL" && is_group {
+            app.proxy_ui.expanded.insert(name.clone());
+        }
+        if app.settings.auto_switch_group
+            && mode == Mode::Rule
+            && group_name != "GLOBAL"
+            && let Some(parent) = app.core.parent_selector_for(&group_name)
+        {
+            let already = app
+                .core
+                .groups
+                .iter()
+                .find(|group| group.name == parent)
+                .and_then(|group| group.current())
+                .is_some_and(|current| current.name == group_name);
+            if !already && !app.core.rules_reach_group(&group_name) {
+                if let Some(parent_group) =
+                    app.core.groups.iter_mut().find(|group| group.name == parent)
+                    && let Some(pos) = parent_group
+                        .nodes
+                        .iter()
+                        .position(|node| node.name == group_name)
+                {
+                    parent_group.selected = pos;
+                }
+                app.core.select_proxy(&parent, &group_name);
+            }
+        }
     }
 }

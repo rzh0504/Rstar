@@ -1249,6 +1249,40 @@ impl Core {
         }
     }
 
+    pub fn rules_reach_group(&self, group_name: &str) -> bool {
+        for rule in &self.rules {
+            let mut visited = HashSet::new();
+            let mut hop = self.groups.iter().find(|group| group.name == rule.target);
+            while let Some(group) = hop {
+                if !visited.insert(group.name.as_str()) {
+                    break;
+                }
+                if group.name == group_name {
+                    return true;
+                }
+                let Some(current) = group.current() else {
+                    break;
+                };
+                hop = self.groups.iter().find(|group| group.name == current.name);
+            }
+        }
+        false
+    }
+
+    pub fn parent_selector_for(&self, group_name: &str) -> Option<String> {
+        self.groups
+            .iter()
+            .find(|group| {
+                group.kind == GroupKind::Selector
+                    && group.name != "GLOBAL"
+                    && group
+                        .nodes
+                        .iter()
+                        .any(|node| node.proto == "分组" && node.name == group_name)
+            })
+            .map(|group| group.name.clone())
+    }
+
     pub fn activate_profile(&mut self, id: u64) {
         self.enqueue_config(move |shared| {
             let result = activate_profile_now(&shared, id);
@@ -1980,7 +2014,7 @@ fn parse_proxies(value: &Value) -> (Vec<ProxyGroup>, u32) {
     for (name, entry) in map {
         if let Some(all) = entry.get("all").and_then(Value::as_array) {
             let hidden = entry.get("hidden").and_then(Value::as_bool).unwrap_or(false);
-            if hidden || name == "GLOBAL" {
+            if hidden && name != "GLOBAL" {
                 continue;
             }
             let now = entry.get("now").and_then(Value::as_str).unwrap_or("");
@@ -2474,16 +2508,19 @@ mod tests {
                 "DIRECT":{"name":"DIRECT","type":"Direct","history":[]},
                 "hk":{"name":"hk","type":"Vless","udp":true,"xudp":true,"history":[{"time":"t","delay":42}]},
                 "dead":{"name":"dead","type":"Shadowsocks","history":[{"time":"t","delay":0}]},
-                "GLOBAL":{"name":"GLOBAL","type":"Selector","now":"DIRECT","all":["DIRECT","hk"]},
+                "GLOBAL":{"name":"GLOBAL","type":"Selector","now":"hk","hidden":true,"all":["DIRECT","hk"]},
                 "Proxy":{"name":"Proxy","type":"Selector","now":"hk","all":["hk","dead","DIRECT"]}
             }}"#,
         )
         .unwrap();
         let (groups, nodes) = parse_proxies(&value);
         assert_eq!(nodes, 2);
-        assert_eq!(groups.len(), 1);
-        let group = &groups[0];
-        assert_eq!(group.name, "Proxy");
+        assert_eq!(groups.len(), 2);
+        let global = groups.iter().find(|g| g.name == "GLOBAL").unwrap();
+        assert_eq!(global.kind, GroupKind::Selector);
+        assert_eq!(global.selected, 1);
+        assert_eq!(global.nodes.len(), 2);
+        let group = groups.iter().find(|g| g.name == "Proxy").unwrap();
         assert_eq!(group.selected, 0);
         assert_eq!(group.nodes[0].proto, "Vless");
         assert_eq!(group.nodes[0].tags, ["UDP", "XUDP"]);
@@ -2492,6 +2529,57 @@ mod tests {
         assert!(group.nodes[1].tags.is_empty());
         assert_eq!(group.nodes[1].delay, Delay::Timeout);
         assert_eq!(group.nodes[2].delay, Delay::Untested);
+    }
+
+    fn test_node(name: &str, proto: &str) -> ProxyNode {
+        ProxyNode {
+            name: name.to_string(),
+            proto: proto.to_string(),
+            tags: Vec::new(),
+            delay: Delay::Untested,
+        }
+    }
+
+    #[test]
+    fn follows_rule_chain_to_parent_selector() {
+        let mut core = Core::new_for_test();
+        core.groups = vec![
+            ProxyGroup {
+                name: "GLOBAL".into(),
+                kind: GroupKind::Selector,
+                nodes: vec![test_node("Main", "分组")],
+                selected: 0,
+            },
+            ProxyGroup {
+                name: "Main".into(),
+                kind: GroupKind::Selector,
+                nodes: vec![test_node("Auto", "分组"), test_node("Manual", "分组")],
+                selected: 0,
+            },
+            ProxyGroup {
+                name: "Auto".into(),
+                kind: GroupKind::UrlTest,
+                nodes: vec![test_node("hk", "Vless")],
+                selected: 0,
+            },
+            ProxyGroup {
+                name: "Manual".into(),
+                kind: GroupKind::Selector,
+                nodes: vec![test_node("hk", "Vless")],
+                selected: 0,
+            },
+        ];
+        core.rules = vec![RuleEntry {
+            kind: "MATCH".into(),
+            payload: "—".into(),
+            target: "Main".into(),
+        }];
+        assert!(core.rules_reach_group("Main"));
+        assert!(core.rules_reach_group("Auto"));
+        assert!(!core.rules_reach_group("Manual"));
+        assert_eq!(core.parent_selector_for("Manual").as_deref(), Some("Main"));
+        assert_eq!(core.parent_selector_for("Auto").as_deref(), Some("Main"));
+        assert_eq!(core.parent_selector_for("Main"), None);
     }
 
     #[test]

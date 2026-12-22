@@ -172,7 +172,7 @@ fn node_card(app: &mut Rstar, ui: &mut Ui<'_>) {
             .core
             .groups
             .iter()
-            .filter(|group| group.kind == GroupKind::Selector)
+            .filter(|group| group.kind == GroupKind::Selector && group.name != "GLOBAL")
             .take(3)
         {
             let Some(current) = group.current() else {

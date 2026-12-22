@@ -157,6 +157,13 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     app.core.set_tun(app.core.status.tun);
                     app.persist_prefs();
                 }
+                widgets::row_divider(ui);
+                switch_row(
+                    ui,
+                    &mut app.settings.auto_switch_group,
+                    "自动切换分组",
+                    Some("规则模式下选择未被规则引用的策略组中的节点时，自动把首个包含该组的手动分组切到该组"),
+                );
             });
 
             widgets::settings_group(ui, "内核", |ui| {
