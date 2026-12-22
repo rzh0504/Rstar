@@ -1,4 +1,4 @@
-use cpui::{Color, IconName, Motion, Rect, Style, Ui};
+use cpui::{Color, CursorIcon, IconName, Motion, Rect, Style, Ui};
 
 use crate::app::{ProxySort, Rstar};
 use crate::model::{Delay, GroupKind, Mode, ProxyGroup};
@@ -211,6 +211,12 @@ fn group_header(
                 }
             });
         });
+    if response.clicked() {
+        events.toggle = Some(gi);
+    }
+    if response.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
     response
 }
 
@@ -429,6 +435,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         })
                     });
                     let card_rect = card.rect();
+                    if !open && card.clicked() {
+                        events.toggle = Some(gi);
+                    }
+                    if !open && card.hovered() {
+                        ui.set_cursor(CursorIcon::Pointer);
+                    }
                     if let Some(header) = header_rect
                         && header.h > 0.0
                         && card_rect.h > 0.0
