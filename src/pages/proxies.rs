@@ -45,7 +45,6 @@ struct GroupGeom {
 struct HeaderParams<'a> {
     group: &'a ProxyGroup,
     open: bool,
-    filtering: bool,
     testing: bool,
     accent: Color,
 }
@@ -65,27 +64,25 @@ fn group_header(
         .items_center()
         .gap(8.0)
         .children_with_response(|ui| {
-            if !params.filtering {
-                let chevron = if params.open {
-                    IconName::ChevronDown
+            let chevron = if params.open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            };
+            if ui
+                .button("")
+                .icon(chevron)
+                .icon_only()
+                .ghost()
+                .small()
+                .tooltip(if params.open {
+                    "折叠分组"
                 } else {
-                    IconName::ChevronRight
-                };
-                if ui
-                    .button("")
-                    .icon(chevron)
-                    .icon_only()
-                    .ghost()
-                    .small()
-                    .tooltip(if params.open {
-                        "折叠分组"
-                    } else {
-                        "展开分组"
-                    })
-                    .clicked()
-                {
-                    *toggle_group = Some(gi);
-                }
+                    "展开分组"
+                })
+                .clicked()
+            {
+                *toggle_group = Some(gi);
             }
             ui.icon(group_icon(group.kind))
                 .size(16.0)
@@ -143,11 +140,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 );
 
                 ui.row().w_fill().items_center().gap(8.0).children(|ui| {
-                    ui.text_input(&mut app.proxy_ui.query)
-                        .placeholder("搜索节点或分组")
-                        .icon(IconName::Search)
-                        .clearable()
-                        .w(220.0);
                     let mut sort_pick = app.settings.proxy_sort;
                     let sort_changed = ui
                         .segmented(&mut sort_pick)
@@ -164,26 +156,10 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     ui.spacer();
                 });
 
-                let query = app.proxy_ui.query.trim().to_lowercase();
                 let sort = app.settings.proxy_sort;
-                let filtering = !query.is_empty();
-
                 let mut shown_any = false;
                 for (gi, group) in app.core.groups.iter().enumerate() {
-                    let group_matches =
-                        !query.is_empty() && group.name.to_lowercase().contains(&query);
-                    let mut matches: Vec<usize> = group
-                        .nodes
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, node)| {
-                            query.is_empty()
-                                || group_matches
-                                || node.name.to_lowercase().contains(&query)
-                                || node.proto.to_lowercase().contains(&query)
-                        })
-                        .map(|(i, _)| i)
-                        .collect();
+                    let mut matches: Vec<usize> = (0..group.nodes.len()).collect();
                     match sort {
                         ProxySort::Default => {}
                         ProxySort::Delay => {
@@ -201,8 +177,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     shown_any = true;
                     let testing = app.core.testing.contains(&group.name);
                     let selectable = group.kind == GroupKind::Selector;
-                    let open =
-                        filtering || app.proxy_ui.expanded.contains(group.name.as_str());
+                    let open = app.proxy_ui.expanded.contains(group.name.as_str());
                     let reveal_motion = Motion::new(0.18).cubic_bezier(0.2, 0.0, 0.0, 1.0);
                     let reveal = ui.animate_with(
                         ("group-reveal", group.name.as_str()),
@@ -219,7 +194,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 &HeaderParams {
                                     group,
                                     open,
-                                    filtering,
                                     testing,
                                     accent: accent_line,
                                 },
@@ -276,15 +250,9 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 }
 
                 if !shown_any {
-                    if app.core.groups.is_empty() {
-                        ui.empty("还没有代理组")
-                            .icon(IconName::Layers)
-                            .description("导入包含 proxy-groups 的订阅，或在配置文件中定义代理组。");
-                    } else {
-                        ui.empty("没有匹配的节点")
-                            .icon(IconName::Search)
-                            .description("换个关键词或筛选条件试试，或清空筛选查看全部分组。");
-                    }
+                    ui.empty("还没有代理组")
+                        .icon(IconName::Layers)
+                        .description("导入包含 proxy-groups 的订阅，或在配置文件中定义代理组。");
                 }
             });
         });
@@ -309,9 +277,8 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 if pinned_y + bar_h > viewport.y + 0.5
                     && let Some(group) = app.core.groups.get(geom.gi)
                 {
-                    let filtering = !app.proxy_ui.query.trim().is_empty();
                     let testing = app.core.testing.contains(&group.name);
-                    let open = filtering || app.proxy_ui.expanded.contains(group.name.as_str());
+                    let open = app.proxy_ui.expanded.contains(group.name.as_str());
                     let left = geom.card.x - area.x;
                     let top = pinned_y - area.y;
                     let style = Style::column()
@@ -329,7 +296,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             &HeaderParams {
                                 group,
                                 open,
-                                filtering,
                                 testing,
                                 accent: accent_line,
                             },

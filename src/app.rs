@@ -101,7 +101,6 @@ pub enum ProxySort {
 
 #[derive(Default)]
 pub struct ProxyUi {
-    pub query: String,
     /// Names of proxy groups the user expanded; groups start collapsed.
     pub expanded: HashSet<String>,
 }
