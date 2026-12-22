@@ -36,7 +36,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
 
         ui.row().w_fill().items_center().gap(10.0).children(|ui| {
             ui.text_input(&mut app.log_ui.query)
-                .placeholder("搜索日志内容")
                 .icon(IconName::Search)
                 .clearable()
                 .w(280.0);

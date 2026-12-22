@@ -23,7 +23,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
 
         ui.row().w_fill().items_center().gap(10.0).children(|ui| {
             ui.text_input(&mut app.rule_ui.query)
-                .placeholder("搜索规则类型、内容或策略")
                 .icon(IconName::Search)
                 .clearable()
                 .w(320.0);

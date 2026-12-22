@@ -347,10 +347,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             app.check_update(ui.waker());
                         }
                     });
-                widgets::row_divider(ui);
-                widgets::setting_row(ui, "界面框架", None, |ui| {
-                    ui.text("cpui 0.4.3 · 纯 CPU 渲染").text_sm().muted();
-                });
             });
         });
     });
