@@ -241,7 +241,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                                 proto: &node.proto,
                                                 tags: &node.tags,
                                                 delay: node.delay,
-                                                accent: accent_line,
                                                 selected: selectable && group.selected == ni,
                                                 testing: app
                                                     .core

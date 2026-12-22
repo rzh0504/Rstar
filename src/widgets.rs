@@ -291,7 +291,6 @@ pub struct NodeTile<'a> {
     pub proto: &'a str,
     pub tags: &'a [&'static str],
     pub delay: Delay,
-    pub accent: Color,
     pub selected: bool,
     pub testing: bool,
     pub selectable: bool,
@@ -317,7 +316,6 @@ impl Widget for NodeTile<'_> {
         let proto = self.proto;
         let tags = self.tags;
         let delay = self.delay;
-        let accent = self.accent;
         let testing = self.testing;
         let selectable = self.selectable;
         let layout_theme = ui.theme();
@@ -349,11 +347,21 @@ impl Widget for NodeTile<'_> {
             }
             p.rounded(Rect::new(0.0, 0.0, w, h), radius, fill);
 
+            let c = (21.0, h / 2.0);
+            if selected_t < 0.999 {
+                let outline = t.border.mix(t.border_strong, hover_t);
+                p.circle(c, 7.0, 1.5, outline.alpha(1.0 - selected_t));
+            }
             if selected_t > 0.001 {
                 p.rounded(
-                    Rect::new(1.0, 6.0 * scale, 3.0, h - 12.0 * scale),
-                    1.5,
-                    accent.alpha(selected_t),
+                    Rect::new(c.0 - 8.0, c.1 - 8.0, 16.0, 16.0),
+                    8.0,
+                    t.accent.alpha(selected_t),
+                );
+                p.icon(
+                    IconName::Check,
+                    Rect::new(c.0 - 5.0, c.1 - 5.0, 10.0, 10.0),
+                    t.accent_foreground.alpha(selected_t),
                 );
             }
 
@@ -382,9 +390,9 @@ impl Widget for NodeTile<'_> {
                 delay_color,
             );
 
-            let name_room = (delay_x - 8.0 * scale - pad).max(24.0);
+            let name_room = (delay_x - 8.0 * scale - 41.0).max(24.0);
             let shown = truncate(p, name_font, name, name_room);
-            p.text(name_font, (pad, 10.0 * scale), shown, t.foreground);
+            p.text(name_font, (41.0, 10.0 * scale), shown, t.foreground);
 
             let badge_h = 20.0 * scale;
             let badge_pad = 6.0 * scale;
@@ -392,7 +400,7 @@ impl Widget for NodeTile<'_> {
             let badge_y = h - 9.0 * scale - badge_h;
             let badge_text = t.foreground.alpha(0.86 - 0.04 * (1.0 - selected_t));
             let badge_border = t.foreground.alpha(0.30 + 0.10 * selected_t);
-            let mut x = pad;
+            let mut x = 41.0;
             for tag in std::iter::once(proto).chain(tags.iter().copied()) {
                 if tag.is_empty() {
                     continue;
