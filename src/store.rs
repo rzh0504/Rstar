@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn round_trips_preferences() {
-        let mut source = Rstar::new();
+        let mut source = Rstar::new_for_test();
         source.appearance = Appearance::Dark;
         source.light_scheme = 2;
         source.dark_scheme = 1;
@@ -264,7 +264,7 @@ mod tests {
         source.core.status.system_proxy = false;
         let text = serialize(&source);
 
-        let mut target = Rstar::new();
+        let mut target = Rstar::new_for_test();
         target.light_scheme = 0;
         target.dark_scheme = 0;
         target.settings.ui_font.clear();
@@ -290,11 +290,11 @@ mod tests {
 
     #[test]
     fn round_trips_light_appearance() {
-        let mut source = Rstar::new();
+        let mut source = Rstar::new_for_test();
         source.appearance = Appearance::Light;
         source.light_scheme = 2;
         let text = serialize(&source);
-        let mut target = Rstar::new();
+        let mut target = Rstar::new_for_test();
         target.appearance = Appearance::Dark;
         target.light_scheme = 0;
         apply(&mut target, &text);
@@ -304,7 +304,7 @@ mod tests {
 
     #[test]
     fn ignores_unknown_or_invalid_lines() {
-        let mut app = Rstar::new();
+        let mut app = Rstar::new_for_test();
         app.light_scheme = 1;
         app.core.status.mixed_port = 7890;
         app.core.status.tun = false;

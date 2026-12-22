@@ -265,8 +265,8 @@ pub struct Rstar {
 }
 
 impl Rstar {
-    pub fn new() -> Rstar {
-        let mut app = Rstar {
+    fn base(sys_proxy: SystemProxy) -> Rstar {
+        Rstar {
             page: Page::Dashboard,
             last_page: Page::Dashboard,
             anim_page: Page::Dashboard,
@@ -289,7 +289,7 @@ impl Rstar {
             font_rx: None,
             font_requested: false,
             last_saved: 0,
-            sys_proxy: SystemProxy::new(),
+            sys_proxy,
             tray: None,
             tray_started: false,
             app_waker: None,
@@ -300,8 +300,19 @@ impl Rstar {
             update_checking: false,
             update_rx: None,
             update_info: None,
-        };
+        }
+    }
+
+    pub fn new() -> Rstar {
+        let mut app = Rstar::base(SystemProxy::new());
         store::load(&mut app);
+        app.last_saved = store::fingerprint(&app);
+        app
+    }
+
+    #[cfg(test)]
+    pub fn new_for_test() -> Rstar {
+        let mut app = Rstar::base(SystemProxy::inert());
         app.last_saved = store::fingerprint(&app);
         app
     }
@@ -988,6 +999,7 @@ impl App for Rstar {
 
 impl Drop for Rstar {
     fn drop(&mut self) {
+        #[cfg(not(test))]
         self.shutdown_services();
     }
 }

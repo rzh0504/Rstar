@@ -82,6 +82,16 @@ impl SystemProxy {
         }
     }
 
+    #[cfg(test)]
+    pub fn inert() -> SystemProxy {
+        SystemProxy {
+            applied_port: None,
+            snapshot: None,
+            failed_port: None,
+            restore_failed: false,
+        }
+    }
+
     /// Keeps the Windows proxy pointed at `127.0.0.1:{port}` while `enabled`, restoring the
     /// previous settings otherwise.
     pub fn sync(&mut self, enabled: bool, port: u16) -> Result<SyncOutcome, String> {
