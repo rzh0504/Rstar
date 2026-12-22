@@ -363,7 +363,7 @@ impl Widget for NodeTile<'_> {
             }
 
             let name_font = Font::ui(14.5 * scale).weight(FontWeight(600));
-            let badge_font = Font::ui(10.0 * scale).weight(FontWeight(500));
+            let badge_font = Font::ui(9.0 * scale).weight(FontWeight(500));
             let delay_font = Font::ui(13.5 * scale)
                 .weight(FontWeight(600))
                 .tabular_nums();
@@ -391,12 +391,13 @@ impl Widget for NodeTile<'_> {
             let shown = truncate(p, name_font, name, name_room);
             p.text(name_font, (41.0, 9.0 * scale), shown, t.foreground);
 
-            let badge_h = 16.0 * scale;
+            let badge_h = 15.0 * scale;
             let badge_pad = 4.0 * scale;
             let badge_gap = 4.0 * scale;
             let badge_y = h - 9.0 * scale - badge_h;
             let badge_text = t.foreground.alpha(0.86 - 0.04 * (1.0 - selected_t));
             let badge_border = t.foreground.alpha(0.30 + 0.10 * selected_t);
+            let badge_text_y = badge_y + (badge_h - 12.0 * scale) / 2.0;
             let mut x = 41.0;
             for tag in std::iter::once(proto).chain(tags.iter().copied()) {
                 if tag.is_empty() {
@@ -413,7 +414,7 @@ impl Widget for NodeTile<'_> {
                 p.stroke_path(&path, StrokeStyle::new(1.0), badge_border);
                 p.text(
                     badge_font,
-                    (x + badge_pad, badge_y + badge_h / 2.0 - 6.8 * scale),
+                    (x + badge_pad, badge_text_y),
                     tag,
                     badge_text,
                 );
