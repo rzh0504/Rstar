@@ -395,6 +395,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         if app.settings.auto_switch_group
             && mode == Mode::Rule
             && group_name != "GLOBAL"
+            && !app.core.rules.is_empty()
             && let Some(parent) = app.core.parent_selector_for(&group_name)
         {
             let already = app
