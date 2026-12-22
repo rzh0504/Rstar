@@ -99,6 +99,14 @@ impl Api {
         )
     }
 
+    pub fn unfix_proxy(&self, group: &str) -> Result<(), String> {
+        self.send(
+            "DELETE",
+            &format!("/proxies/{}", encode_component(group)),
+            None,
+        )
+    }
+
     pub fn close_connection(&self, id: &str) -> Result<(), String> {
         self.send(
             "DELETE",

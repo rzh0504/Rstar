@@ -853,6 +853,20 @@ impl Core {
         });
     }
 
+    pub fn unfix_proxy(&mut self, group: &str) {
+        let group = group.to_string();
+        self.spawn(move |shared| match shared.api.unfix_proxy(&group) {
+            Ok(()) => refresh_proxies(&shared),
+            Err(e) => {
+                shared.emit(Event::Toast {
+                    message: format!("取消固定失败：{e}"),
+                    kind: NoticeKind::Error,
+                });
+                refresh_proxies_quiet(&shared);
+            }
+        });
+    }
+
     pub fn test_group(&mut self, group: &str) {
         if self.testing.contains(group) {
             return;
@@ -2064,11 +2078,17 @@ fn parse_proxies(value: &Value) -> (Vec<ProxyGroup>, u32) {
                 continue;
             }
             let kind = entry.get("type").and_then(Value::as_str).unwrap_or("");
+            let fixed = entry
+                .get("fixed")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             groups.push(ProxyGroup {
                 name: name.clone(),
                 kind: GroupKind::from_api(kind),
                 nodes: members,
                 selected,
+                fixed,
             });
         } else if !BUILTIN_PROXIES.contains(&name.as_str()) {
             nodes.insert(name.clone());
@@ -2549,24 +2569,28 @@ mod tests {
                 kind: GroupKind::Selector,
                 nodes: vec![test_node("Main", "分组")],
                 selected: 0,
+                fixed: String::new(),
             },
             ProxyGroup {
                 name: "Main".into(),
                 kind: GroupKind::Selector,
                 nodes: vec![test_node("Auto", "分组"), test_node("Manual", "分组")],
                 selected: 0,
+                fixed: String::new(),
             },
             ProxyGroup {
                 name: "Auto".into(),
                 kind: GroupKind::UrlTest,
                 nodes: vec![test_node("hk", "Vless")],
                 selected: 0,
+                fixed: String::new(),
             },
             ProxyGroup {
                 name: "Manual".into(),
                 kind: GroupKind::Selector,
                 nodes: vec![test_node("hk", "Vless")],
                 selected: 0,
+                fixed: String::new(),
             },
         ];
         core.rules = vec![RuleEntry {
@@ -2628,6 +2652,21 @@ mod tests {
         assert_eq!(core.closed_connections.len(), MAX_CLOSED_CONNECTIONS);
         assert_eq!(core.closed_connections[0].conn.id, "5");
         assert_eq!(core.closed_connections[0].duration(), 10);
+    }
+
+    #[test]
+    fn parses_fixed_url_test_group() {
+        let value: Value = serde_json::from_str(
+            r#"{"proxies":{
+                "hk":{"name":"hk","type":"Vless"},
+                "Auto":{"name":"Auto","type":"URLTest","now":"hk","fixed":"hk","all":["hk"]}
+            }}"#,
+        )
+        .unwrap();
+        let (groups, _) = parse_proxies(&value);
+        let auto = groups.iter().find(|g| g.name == "Auto").unwrap();
+        assert_eq!(auto.kind, GroupKind::UrlTest);
+        assert_eq!(auto.fixed, "hk");
     }
 
     #[test]

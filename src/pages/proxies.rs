@@ -31,6 +31,8 @@ fn current_label(group: &ProxyGroup, testing: bool) -> String {
             .current()
             .map(|current| format!("当前 {}", current.name))
             .unwrap_or_default()
+    } else if group.kind == GroupKind::UrlTest && !group.fixed.is_empty() {
+        format!("当前 {}", group.fixed)
     } else {
         String::new()
     }
@@ -230,7 +232,8 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     }
                     shown_any = true;
                     let testing = app.core.testing.contains(&group.name);
-                    let selectable = group.kind == GroupKind::Selector;
+                    let fixable = group.kind == GroupKind::UrlTest;
+                    let selectable = group.kind == GroupKind::Selector || fixable;
                     let open = app.proxy_ui.expanded.contains(group.name.as_str());
                     let reveal_motion = Motion::new(0.18).cubic_bezier(0.2, 0.0, 0.0, 1.0);
                     let reveal = ui.animate_with(
@@ -264,20 +267,35 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                     ui.grid(228.0).w_fill().gap(8.0).children(|ui| {
                                         for &ni in &matches {
                                             let node = &group.nodes[ni];
+                                            let selected = selectable
+                                                && match group.kind {
+                                                    GroupKind::Selector => group.selected == ni,
+                                                    GroupKind::UrlTest => {
+                                                        !group.fixed.is_empty()
+                                                            && group.fixed == node.name
+                                                    }
+                                                    _ => false,
+                                                };
                                             let tile = ui.add(widgets::NodeTile {
                                                 name: &node.name,
                                                 proto: &node.proto,
                                                 tags: &node.tags,
                                                 delay: node.delay,
-                                                selected: selectable && group.selected == ni,
+                                                selected,
                                                 testing: app
                                                     .core
                                                     .testing_nodes
                                                     .contains(&node.name),
                                                 selectable,
                                             });
-                                            let tile = if selectable {
+                                            let tile = if group.kind == GroupKind::Selector {
                                                 tile
+                                            } else if fixable {
+                                                if group.fixed == node.name {
+                                                    tile.tooltip("点击取消固定")
+                                                } else {
+                                                    tile.tooltip("点击固定节点")
+                                                }
                                             } else {
                                                 tile.tooltip("自动策略组由内核自动选择节点")
                                             };
@@ -386,13 +404,32 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             (node.name.clone(), node.proto == "分组")
         };
         let group_name = app.core.groups[gi].name.clone();
+        let kind = app.core.groups[gi].kind;
         let mode = app.core.status.mode;
-        app.core.groups[gi].selected = ni;
-        app.core.select_proxy(&group_name, &name);
-        if group_name == "GLOBAL" && is_group {
-            app.proxy_ui.expanded.insert(name.clone());
+        let mut follow = false;
+        match kind {
+            GroupKind::Selector => {
+                app.core.groups[gi].selected = ni;
+                app.core.select_proxy(&group_name, &name);
+                follow = true;
+                if group_name == "GLOBAL" && is_group {
+                    app.proxy_ui.expanded.insert(name.clone());
+                }
+            }
+            GroupKind::UrlTest => {
+                if app.core.groups[gi].fixed == name {
+                    app.core.groups[gi].fixed.clear();
+                    app.core.unfix_proxy(&group_name);
+                } else {
+                    app.core.groups[gi].fixed = name.clone();
+                    app.core.select_proxy(&group_name, &name);
+                    follow = true;
+                }
+            }
+            _ => {}
         }
-        if app.settings.auto_switch_group
+        if follow
+            && app.settings.auto_switch_group
             && mode == Mode::Rule
             && group_name != "GLOBAL"
             && !app.core.rules.is_empty()
