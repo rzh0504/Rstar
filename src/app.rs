@@ -196,6 +196,8 @@ impl Default for LogUi {
 }
 
 pub const DEFAULT_UI_FONT_SIZE: f32 = if cfg!(target_os = "macos") { 13.0 } else { 14.0 };
+pub const MIN_MEMORY_LIMIT: u32 = 128;
+pub const MAX_MEMORY_LIMIT: u32 = 512;
 
 pub struct Settings {
     pub ui_font: String,
@@ -218,7 +220,7 @@ impl Default for Settings {
             ui_font: String::new(),
             ui_font_size: DEFAULT_UI_FONT_SIZE,
             watchdog: true,
-            memory_limit: 48,
+            memory_limit: MIN_MEMORY_LIMIT,
             unified_delay: true,
             proxy_bypass: crate::sysproxy::DEFAULT_BYPASS.to_string(),
             proxy_sort: ProxySort::Default,

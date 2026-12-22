@@ -224,7 +224,7 @@ pub fn apply(app: &mut Rstar, text: &str) {
             }
             "memory_limit" => {
                 if let Ok(v) = value.parse::<u32>()
-                    && (16..=512).contains(&v)
+                    && (crate::app::MIN_MEMORY_LIMIT..=crate::app::MAX_MEMORY_LIMIT).contains(&v)
                 {
                     app.settings.memory_limit = v;
                 }
@@ -281,7 +281,7 @@ mod tests {
         source.dark_scheme = 1;
         source.settings.ui_font = "Microsoft YaHei UI".into();
         source.settings.ui_font_size = 16.0;
-        source.settings.memory_limit = 96;
+        source.settings.memory_limit = 192;
         source.settings.autostart = true;
         source.settings.global_hotkey = true;
         source.settings.unified_delay = false;
@@ -299,7 +299,7 @@ mod tests {
         target.dark_scheme = 0;
         target.settings.ui_font.clear();
         target.settings.ui_font_size = 14.0;
-        target.settings.memory_limit = 48;
+        target.settings.memory_limit = 64;
         target.core.status.mixed_port = 7890;
         apply(&mut target, &text);
 
@@ -308,7 +308,7 @@ mod tests {
         assert_eq!(target.dark_scheme, 1);
         assert_eq!(target.settings.ui_font, "Microsoft YaHei UI");
         assert_eq!(target.settings.ui_font_size, 16.0);
-        assert_eq!(target.settings.memory_limit, 96);
+        assert_eq!(target.settings.memory_limit, 192);
         assert!(target.settings.autostart);
         assert!(target.settings.global_hotkey);
         assert!(!target.settings.unified_delay);
@@ -344,12 +344,13 @@ mod tests {
         app.settings.ui_font_size = crate::app::DEFAULT_UI_FONT_SIZE;
         apply(
             &mut app,
-            "# comment\nlight_scheme=missing\nmixed_port=70000\ntun=maybe\nui_font_size=99\nproxy_sort=unknown\nauto_switch_group=maybe\nunknown=1\n",
+            "# comment\nlight_scheme=missing\nmixed_port=70000\ntun=maybe\nui_font_size=99\nmemory_limit=60\nproxy_sort=unknown\nauto_switch_group=maybe\nunknown=1\n",
         );
         assert_eq!(app.light_scheme, 1);
         assert_eq!(app.core.status.mixed_port, 7890);
         assert!(!app.core.status.tun);
         assert_eq!(app.settings.ui_font_size, crate::app::DEFAULT_UI_FONT_SIZE);
+        assert_eq!(app.settings.memory_limit, crate::app::MIN_MEMORY_LIMIT);
         assert_eq!(app.settings.proxy_sort, ProxySort::Default);
         assert!(app.settings.auto_switch_group);
     }

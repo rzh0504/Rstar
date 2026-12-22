@@ -230,11 +230,14 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 widgets::setting_row(
                     ui,
                     "内存上限",
-                    None,
+                    Some("Concord 进程内存上限，过低会频繁释放连接与缓存"),
                     |ui| {
                         ui.row().gap(6.0).items_center().children(|ui| {
                             let resp = ui
-                                .number_input(&mut limit, 16u32..=512)
+                                .number_input(
+                                    &mut limit,
+                                    crate::app::MIN_MEMORY_LIMIT..=crate::app::MAX_MEMORY_LIMIT,
+                                )
                                 .w(116.0)
                                 .aria_label("内存上限")
                                 .disabled(!watchdog_on)
