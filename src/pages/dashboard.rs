@@ -1,4 +1,4 @@
-use cpui::{IconName, Ui};
+use cpui::Ui;
 
 use crate::app::{Page, Rstar};
 use crate::model::{GroupKind, Mode, fmt_traffic};
@@ -12,7 +12,6 @@ const MODES: [(Mode, &str); 3] = [
 
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let t = ui.theme();
-    let mut restart_core = false;
     ui.scroll().fill().children(|ui| {
         ui.column().w_fill().p(24.0).gap(16.0).children(|ui| {
             widgets::page_header(ui, "仪表盘", "核心状态与代理概览", |_ui| {});
@@ -45,16 +44,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 .font_semibold();
                         });
                         ui.text(&state_line).text_sm().muted();
-                        if !running
-                            && ui
-                                .button("重启内核")
-                                .icon(IconName::Refresh)
-                                .outline()
-                                .small()
-                                .clicked()
-                        {
-                            restart_core = true;
-                        }
                     });
                     widgets::card_flat(ui, None, |ui| {
                         ui.text("活跃连接").text_sm().muted();
@@ -105,10 +94,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 });
         });
     });
-    if restart_core {
-        app.restart_core();
-        app.notify_info("正在重启内核…");
-    }
 }
 
 fn mode_card(app: &mut Rstar, ui: &mut Ui<'_>) {

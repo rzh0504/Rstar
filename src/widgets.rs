@@ -293,7 +293,7 @@ pub struct NodeTile<'a> {
     pub selectable: bool,
 }
 
-const NODE_TILE_HEIGHT: f32 = 64.0;
+const NODE_TILE_HEIGHT: f32 = 58.0;
 
 impl Widget for NodeTile<'_> {
     fn show(self, ui: &mut Ui<'_>) -> Response {
