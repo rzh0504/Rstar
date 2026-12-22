@@ -168,7 +168,7 @@ fn guard_loop(shared: Arc<(Mutex<GuardState>, Condvar)>) {
             };
             continue;
         }
-        let (next, _) = match ready.wait_timeout(state, Duration::from_secs(2)) {
+        let (next, _) = match ready.wait_timeout(state, Duration::from_secs(30)) {
             Ok(result) => result,
             Err(_) => return,
         };
