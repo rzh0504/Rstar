@@ -654,13 +654,13 @@ impl Rstar {
                 .h_fill()
                 .bg(t.background)
                 .p(10.0)
-                .gap(2.0)
+                .gap(3.0)
                 .rounded_tl(radii[0])
                 .rounded_tr(radii[1])
                 .rounded_br(radii[2])
                 .rounded_bl(radii[3]);
             ui.container(panel).children(|ui| {
-                ui.sidebar_label("概览");
+                sidebar_group_label(ui, "概览");
                 ui.sidebar_item(&mut requested, Page::Dashboard, "仪表盘")
                     .icon(Page::Dashboard.icon());
                 ui.sidebar_item(&mut requested, Page::Proxies, "代理")
@@ -668,7 +668,7 @@ impl Rstar {
                 ui.sidebar_item(&mut requested, Page::Profiles, "订阅")
                     .icon(Page::Profiles.icon());
 
-                ui.sidebar_label("流量与规则");
+                sidebar_group_label(ui, "流量与规则");
                 if conn_count > 0 {
                     ui.sidebar_item(&mut requested, Page::Connections, "连接")
                         .icon(Page::Connections.icon())
@@ -682,7 +682,7 @@ impl Rstar {
                 ui.sidebar_item(&mut requested, Page::Logs, "日志")
                     .icon(Page::Logs.icon());
 
-                ui.sidebar_label("其他");
+                sidebar_group_label(ui, "其他");
                 ui.sidebar_item(&mut requested, Page::Settings, "设置")
                     .icon(Page::Settings.icon());
                 ui.spacer();
@@ -717,6 +717,19 @@ impl Rstar {
                 });
         });
     }
+}
+
+fn sidebar_group_label(ui: &mut Ui<'_>, text: &str) {
+    let t = ui.theme();
+    let size = (t.font_size_sm - 2.0).max(11.0);
+    ui.row()
+        .w_fill()
+        .px(8.0)
+        .pt(9.0)
+        .pb(4.0)
+        .children(|ui| {
+            ui.text(text).text_size(size).font_medium().muted();
+        });
 }
 
 impl App for Rstar {

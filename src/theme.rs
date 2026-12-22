@@ -230,11 +230,15 @@ pub fn chrome_bg(s: &Scheme) -> Color {
 pub fn sidebar_theme(s: &Scheme, main: Theme) -> Theme {
     let card = Color::hex(s.card);
     let accent = Color::hex(s.accent);
-    Theme {
+    let mut theme = Theme {
         muted: card.mix(accent, if s.dark { 0.32 } else { 0.16 }),
         radius_sm: 8.0,
         ..main
-    }
+    };
+    theme.font_size = main.font_size + 1.0;
+    theme.font_size_sm = main.font_size_sm + 1.0;
+    theme.row_height = main.row_height + 6.0;
+    theme
 }
 
 /// Local theme for menus, giving the panel a slightly larger corner radius than controls.
