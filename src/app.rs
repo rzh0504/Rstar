@@ -115,9 +115,6 @@ pub struct ProfileUi {
     pub import_tried: bool,
     pub deleting: Option<u64>,
     pub edit: Option<ProfileEditState>,
-    pub local_name: String,
-    pub local_content: Option<crate::code_editor::CodeEditor>,
-    pub local_error: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

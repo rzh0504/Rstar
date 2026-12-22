@@ -1,7 +1,6 @@
-use cpui::{FileDialog, FileDialogOutcome, IconName, Style, Ui};
+use cpui::{FileDialog, FileDialogOutcome, IconName, Ui};
 
 use crate::app::{EditorKind, ProfileEditState, Rstar};
-use crate::code_editor::{self, Syntax};
 use crate::model::{fmt_ago, fmt_bytes};
 use crate::widgets;
 
@@ -43,7 +42,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             let mut update_all = false;
             let mut open_import = false;
             let mut open_local = false;
-            let mut open_local_input = false;
             widgets::page_header(ui, "订阅", "管理订阅链接与本地配置", |ui| {
                 if ui
                     .button("更新全部")
@@ -54,14 +52,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     .clicked()
                 {
                     update_all = true;
-                }
-                if ui
-                    .button("直接输入")
-                    .icon(IconName::Edit)
-                    .outline()
-                    .clicked()
-                {
-                    open_local_input = true;
                 }
                 if ui
                     .button("导入本地")
@@ -83,14 +73,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             if update_all {
                 app.core.update_all_profiles();
             }
-            if open_local_input {
-                app.profile_ui.local_name.clear();
-                app.profile_ui.local_error = None;
-                app.profile_ui.local_content = Some(code_editor::CodeEditor::new(
-                    crate::core::profiles::DEFAULT_PROFILE_YAML.to_string(),
-                ));
-                ui.open_dialog("local_profile_input");
-            }
             if open_local {
                 ui.show_file_dialog(
                     "import_local_profile",
@@ -109,7 +91,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             if app.core.profiles.is_empty() {
                 ui.empty("还没有订阅")
                     .icon(IconName::FileConfig)
-                    .description("点击右上角「导入订阅」「直接输入」或「导入本地」开始使用。");
+                    .description("点击右上角「导入订阅」或「导入本地」开始使用。");
                 return;
             }
 
@@ -356,88 +338,6 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
     if cancel {
         app.profile_ui.import_tried = false;
         ui.close_dialog("import_profile");
-    }
-
-    if app.profile_ui.local_content.is_some() {
-        let mut submit = false;
-        let mut cancel = false;
-        {
-            let state = &mut app.profile_ui;
-            let editor = state.local_content.as_mut().unwrap();
-            let _ = ui
-                .dialog("local_profile_input")
-                .title("新建本地订阅")
-                .children(|ui| {
-                    ui.column().w_fill().gap(12.0).children(|ui| {
-                        ui.field("名称")
-                            .description("用于区分不同配置，留空则自动命名")
-                            .children(|ui| {
-                                ui.text_input(&mut state.local_name)
-                                    .placeholder("例如：本地配置");
-                            });
-                        let t = ui.theme();
-                        ui.field("YAML 配置")
-                            .required()
-                            .children(|ui| {
-                                ui.container(
-                                    Style::column()
-                                        .w_fill()
-                                        .h(260.0)
-                                        .bg(widgets::soft_bg(&t))
-                                        .overflow_hidden()
-                                        .rounded(t.radius_lg + 2.0),
-                                )
-                                .children(|ui| {
-                                    code_editor::show(
-                                        ui,
-                                        editor,
-                                        Syntax::Yaml,
-                                        "在此粘贴或输入 Clash YAML 配置",
-                                    );
-                                });
-                            });
-                        if let Some(error) = &state.local_error {
-                            let danger = ui.theme().danger;
-                            ui.text(error).text_sm().text_color(danger);
-                        }
-                        ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
-                            if ui.button("取消").outline().clicked() {
-                                cancel = true;
-                            }
-                            if ui.button("创建").primary().clicked() {
-                                submit = true;
-                            }
-                        });
-                    });
-                });
-        }
-        if submit {
-            let name = app.profile_ui.local_name.trim().to_string();
-            let content = app
-                .profile_ui
-                .local_content
-                .as_ref()
-                .map(|editor| editor.text.clone())
-                .unwrap_or_default();
-            match app.core.import_local_profile(name, content) {
-                Ok(()) => {
-                    app.profile_ui.local_content = None;
-                    app.profile_ui.local_name.clear();
-                    app.profile_ui.local_error = None;
-                    ui.close_dialog("local_profile_input");
-                }
-                Err(e) => {
-                    app.profile_ui.local_error = Some(e);
-                }
-            }
-        } else if cancel || ui.dialog_dismissed("local_profile_input") {
-            app.profile_ui.local_content = None;
-            app.profile_ui.local_name.clear();
-            app.profile_ui.local_error = None;
-            if cancel {
-                ui.close_dialog("local_profile_input");
-            }
-        }
     }
 
     if let Some(mut state) = app.profile_ui.edit.take() {
