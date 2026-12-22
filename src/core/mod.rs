@@ -20,6 +20,7 @@ use cpui::Waker;
 use serde_json::Value;
 
 use self::http::Api;
+use crate::logfile::LogFile;
 use crate::model::*;
 
 const TEST_URL: &str = "http://www.gstatic.com/generate_204";
@@ -199,6 +200,7 @@ pub struct Core {
     pub rules: Vec<RuleEntry>,
     pub rules_version: u64,
     pub logs: VecDeque<LogLine>,
+    logfile: Option<LogFile>,
     today_day: u32,
     pub today_down_mb: f64,
     pub today_up_mb: f64,
@@ -228,7 +230,9 @@ impl Core {
     pub fn new() -> Core {
         let today_day = local_day_key();
         let (today_up_mb, today_down_mb) = load_traffic(today_day);
-        Core::with_traffic(today_day, today_up_mb, today_down_mb)
+        let mut core = Core::with_traffic(today_day, today_up_mb, today_down_mb);
+        core.logfile = Some(LogFile::new(crate::logfile::default_path()));
+        core
     }
 
     #[cfg(test)]
@@ -246,6 +250,7 @@ impl Core {
             rules: Vec::new(),
             rules_version: 0,
             logs: VecDeque::new(),
+            logfile: None,
             today_day,
             today_down_mb,
             today_up_mb,
@@ -566,6 +571,14 @@ impl Core {
                 }
                 Event::Traffic => {}
                 Event::Log(line) => {
+                    if let Some(log) = &mut self.logfile {
+                        log.write_line(
+                            &local_date(),
+                            &line.time,
+                            line.level.label(),
+                            &line.message,
+                        );
+                    }
                     self.logs.push_back(line);
                     if self.logs.len() > 2000 {
                         self.logs.pop_front();
@@ -1664,7 +1677,11 @@ fn spawn_stderr_thread(stderr: ChildStderr, shared: Arc<Shared>) {
                 continue;
             }
             let (level, message) = parse_log_line(&line);
-            shared.emit(Event::Log(LogLine::new(local_hms(), level, message)));
+            shared.emit(Event::Log(LogLine::new(
+                local_hms(),
+                level,
+                redact_links(&message),
+            )));
         }
     });
 }

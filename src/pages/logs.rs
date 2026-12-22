@@ -8,9 +8,22 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let t = ui.theme();
     let query = app.log_ui.query.trim().to_lowercase();
     let level = app.log_ui.level;
+    let reverse = app.log_ui.reverse;
+    let mut open_dir = false;
 
     ui.column().fill().p(24.0).gap(14.0).children(|ui| {
         widgets::page_header(ui, "日志", "内核运行日志", |ui| {
+            if ui
+                .button("日志目录")
+                .icon(IconName::FolderOpen)
+                .outline()
+                .clicked()
+            {
+                open_dir = true;
+            }
+            ui.toggle(&mut app.log_ui.reverse, "倒序")
+                .icon(IconName::Sort)
+                .outline();
             if ui
                 .button("清空日志")
                 .icon(IconName::Trash)
@@ -41,7 +54,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             ui.switch(&mut app.log_ui.follow, "自动滚动").aria_label("自动滚动");
         });
 
-        let shown: Vec<&LogLine> = app
+        let mut shown: Vec<&LogLine> = app
             .core
             .logs
             .iter()
@@ -50,6 +63,9 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     && (query.is_empty() || line.lower.contains(&query))
             })
             .collect();
+        if reverse {
+            shown.reverse();
+        }
 
         if shown.is_empty() {
             ui.empty("暂无日志")
@@ -58,7 +74,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             return;
         }
 
-        let follow = app.log_ui.follow;
+        let follow = app.log_ui.follow && !reverse;
         let card = Style::column()
             .fill()
             .rounded(t.radius_lg + 2.0)
@@ -67,6 +83,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         ui.container(card).children(|ui| {
             let list = ui.list(shown.len()).row_height(26.0).fill();
             let list = if follow { list.stick_to_end() } else { list };
+            let list = list.row_key(|row| shown[row].seq);
             list.show(|ui, i| {
                 let line = shown[i];
                 let level_color = match line.level {
@@ -99,4 +116,8 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             });
         });
     });
+
+    if open_dir && let Err(e) = crate::winutil::open_dir(&crate::logfile::log_dir()) {
+        app.notify_error(e);
+    }
 }

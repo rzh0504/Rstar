@@ -1,5 +1,6 @@
 //! View-model types and formatting helpers shared by the UI and the core bridge.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -239,7 +240,10 @@ impl LogLevel {
     }
 }
 
+static NEXT_LOG_SEQ: AtomicU64 = AtomicU64::new(1);
+
 pub struct LogLine {
+    pub seq: u64,
     pub time: String,
     pub level: LogLevel,
     pub message: String,
@@ -250,12 +254,65 @@ impl LogLine {
     pub fn new(time: String, level: LogLevel, message: String) -> LogLine {
         let lower = message.to_lowercase();
         LogLine {
+            seq: NEXT_LOG_SEQ.fetch_add(1, Ordering::Relaxed),
             time,
             level,
             message,
             lower,
         }
     }
+}
+
+fn scheme_len_at(bytes: &[u8], index: usize) -> Option<usize> {
+    for scheme in [b"https://".as_slice(), b"http://".as_slice()] {
+        if bytes.len() >= index + scheme.len()
+            && bytes[index..index + scheme.len()].eq_ignore_ascii_case(scheme)
+        {
+            return Some(scheme.len());
+        }
+    }
+    None
+}
+
+fn is_url_end(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || matches!(byte, b'"' | b'\'' | b'<' | b'>' | b')' | b']' | b'}')
+}
+
+/// Masks credentials, paths and queries of http(s) URLs so subscription tokens stay out of logs.
+pub fn redact_links(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let Some(scheme_len) = scheme_len_at(bytes, i) else {
+            i += 1;
+            continue;
+        };
+        let mut end = i + scheme_len;
+        while end < bytes.len() && !is_url_end(bytes[end]) {
+            end += 1;
+        }
+        let url = &text[i..end];
+        let rest = &url[scheme_len..];
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let mut authority = &rest[..authority_end];
+        if let Some(at) = authority.rfind('@') {
+            authority = &authority[at + 1..];
+        }
+        if !authority.is_empty() {
+            out.push_str(&text[copied..i]);
+            out.push_str(&url[..scheme_len]);
+            out.push_str(authority);
+            if authority_end < rest.len() {
+                out.push_str("/***");
+            }
+            copied = end;
+        }
+        i = end;
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 pub struct CoreStatus {
@@ -369,6 +426,27 @@ pub fn local_hms() -> String {
     format!("{hour:02}:{minute:02}:{second:02}")
 }
 
+#[cfg(windows)]
+pub fn local_date() -> String {
+    let (year, month, day, _, _, _) = local_parts();
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+#[cfg(not(windows))]
+pub fn local_date() -> String {
+    let z = (now_unix() / 86_400) as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 #[cfg(not(windows))]
 pub fn local_hms() -> String {
     let secs = now_unix() % 86_400;
@@ -448,5 +526,29 @@ mod tests {
         assert_eq!(parse_rfc3339_secs("2026-12-21T15:26:03.076Z"), Some(1_797_866_763));
         assert_eq!(parse_rfc3339_secs("2026-12-21T23:26:03+08:00"), Some(1_797_866_763));
         assert_eq!(parse_rfc3339_secs("garbage"), None);
+    }
+
+    #[test]
+    fn redacts_urls_in_log_lines() {
+        assert_eq!(
+            redact_links("GET https://example.com/sub?token=abc&x=1 failed"),
+            "GET https://example.com/*** failed"
+        );
+        assert_eq!(
+            redact_links("via http://127.0.0.1:9090/api/v1 ok"),
+            "via http://127.0.0.1:9090/*** ok"
+        );
+        assert_eq!(
+            redact_links("https://user:pass@example.com/secret"),
+            "https://example.com/***"
+        );
+        assert_eq!(
+            redact_links("plain https://example.com text"),
+            "plain https://example.com text"
+        );
+        assert_eq!(
+            redact_links("\"https://a.com/x\", \"https://b.com/y?k=v\""),
+            "\"https://a.com/***\", \"https://b.com/***\""
+        );
     }
 }

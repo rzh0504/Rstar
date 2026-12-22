@@ -433,6 +433,27 @@ mod imp {
         }
     }
 
+    pub fn open_dir(path: &std::path::Path) -> Result<(), String> {
+        let _ = std::fs::create_dir_all(path);
+        let op = wide("open");
+        let file = wide(&path.to_string_lossy());
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if result as isize > 32 {
+            Ok(())
+        } else {
+            Err(format!("无法打开目录（{}）", result as isize))
+        }
+    }
+
     pub fn set_autostart(enabled: bool) -> Result<(), String> {
         if enabled {
             let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径：{e}"))?;
@@ -474,6 +495,9 @@ mod imp {
     }
     pub fn refresh_internet() {}
     pub fn open_url(_url: &str) -> Result<(), String> {
+        Err("仅支持 Windows".into())
+    }
+    pub fn open_dir(_path: &std::path::Path) -> Result<(), String> {
         Err("仅支持 Windows".into())
     }
     pub fn set_autostart(_enabled: bool) -> Result<(), String> {

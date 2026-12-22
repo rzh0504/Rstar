@@ -5,6 +5,7 @@ mod code_editor;
 mod core;
 mod icon;
 mod instance;
+mod logfile;
 mod model;
 mod pages;
 mod store;

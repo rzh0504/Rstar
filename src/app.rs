@@ -182,6 +182,7 @@ pub struct LogUi {
     pub query: String,
     pub level: LevelFilter,
     pub follow: bool,
+    pub reverse: bool,
 }
 
 impl Default for LogUi {
@@ -190,6 +191,7 @@ impl Default for LogUi {
             query: String::new(),
             level: LevelFilter::All,
             follow: true,
+            reverse: false,
         }
     }
 }
