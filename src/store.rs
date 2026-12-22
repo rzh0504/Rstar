@@ -68,6 +68,7 @@ pub fn fingerprint(app: &Rstar) -> u64 {
     core.mixed_port.hash(&mut hasher);
     core.allow_lan.hash(&mut hasher);
     core.system_proxy.hash(&mut hasher);
+    s.proxy_bypass.trim().hash(&mut hasher);
     core.tun.hash(&mut hasher);
     s.watchdog.hash(&mut hasher);
     s.unified_delay.hash(&mut hasher);
@@ -102,6 +103,7 @@ pub fn serialize(app: &Rstar) -> String {
          mixed_port={}\n\
          allow_lan={}\n\
          system_proxy={}\n\
+         proxy_bypass={}\n\
          tun={}\n\
          watchdog={}\n\
          unified_delay={}\n\
@@ -115,6 +117,7 @@ pub fn serialize(app: &Rstar) -> String {
         core.mixed_port,
         core.allow_lan,
         core.system_proxy,
+        s.proxy_bypass.trim(),
         core.tun,
         s.watchdog,
         s.unified_delay,
@@ -179,6 +182,9 @@ pub fn apply(app: &mut Rstar, text: &str) {
                 if let Some(v) = parse_bool(value) {
                     app.core.status.system_proxy = v;
                 }
+            }
+            "proxy_bypass" => {
+                app.settings.proxy_bypass = crate::sysproxy::normalize_bypass(value);
             }
             "tun" => {
                 if let Some(v) = parse_bool(value) {
@@ -258,6 +264,7 @@ mod tests {
         source.settings.autostart = true;
         source.settings.global_hotkey = true;
         source.settings.unified_delay = false;
+        source.settings.proxy_bypass = "localhost;*.local;10.*".into();
         source.core.status.mixed_port = 7899;
         source.core.status.tun = true;
         source.core.status.allow_lan = true;
@@ -282,6 +289,7 @@ mod tests {
         assert!(target.settings.autostart);
         assert!(target.settings.global_hotkey);
         assert!(!target.settings.unified_delay);
+        assert_eq!(target.settings.proxy_bypass, "localhost;*.local;10.*");
         assert_eq!(target.core.status.mixed_port, 7899);
         assert!(target.core.status.tun);
         assert!(target.core.status.allow_lan);

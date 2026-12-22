@@ -124,6 +124,30 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     app.persist_prefs();
                 }
                 widgets::row_divider(ui);
+                widgets::setting_row(
+                    ui,
+                    "系统代理绕过",
+                    Some("开启系统代理时，不使用代理的地址；每行一条，支持 * 通配符"),
+                    |ui| {
+                        let entries: Vec<&str> = app
+                            .settings
+                            .proxy_bypass
+                            .split(';')
+                            .filter(|entry| !entry.trim().is_empty())
+                            .collect();
+                        ui.row().gap(8.0).items_center().children(|ui| {
+                            ui.text(format!("{} 条", entries.len()))
+                                .text_sm()
+                                .muted()
+                                .tabular_nums(true);
+                            if ui.button("编辑").outline().small().clicked() {
+                                app.settings_ui.bypass_draft = Some(entries.join("\n"));
+                                ui.open_dialog("proxy_bypass");
+                            }
+                        });
+                    },
+                );
+                widgets::row_divider(ui);
                 if switch_row(
                     ui,
                     &mut app.core.status.tun,
@@ -337,59 +361,96 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
 }
 
 pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
-    let Some(info) = app.update_info.take() else {
-        return;
-    };
-    ui.open_dialog("update_available");
-    let mut close = false;
-    let mut open = false;
-    let _ = ui
-        .dialog("update_available")
-        .title(format!("发现新版本 v{}", info.version))
-        .children(|ui| {
-            ui.column().w_fill().gap(12.0).children(|ui| {
-                ui.text(format!(
-                    "当前版本 v{}，最新版本 v{}",
-                    crate::update::current_version(),
-                    info.version
-                ))
-                .text_sm()
-                .muted();
-                if !info.notes.is_empty() {
-                    let t = ui.theme();
-                    ui.container(
-                        Style::column()
-                            .w_fill()
-                            .p(10.0)
-                            .rounded(t.radius_lg + 2.0)
-                            .bg(widgets::soft_bg(&t)),
-                    )
-                    .children(|ui| {
-                        ui.scroll().w_fill().h(160.0).children(|ui| {
-                            ui.text(&info.notes).text_sm();
+    if let Some(info) = app.update_info.take() {
+        ui.open_dialog("update_available");
+        let mut close = false;
+        let mut open = false;
+        let _ = ui
+            .dialog("update_available")
+            .title(format!("发现新版本 v{}", info.version))
+            .children(|ui| {
+                ui.column().w_fill().gap(12.0).children(|ui| {
+                    ui.text(format!(
+                        "当前版本 v{}，最新版本 v{}",
+                        crate::update::current_version(),
+                        info.version
+                    ))
+                    .text_sm()
+                    .muted();
+                    if !info.notes.is_empty() {
+                        let t = ui.theme();
+                        ui.container(
+                            Style::column()
+                                .w_fill()
+                                .p(10.0)
+                                .rounded(t.radius_lg + 2.0)
+                                .bg(widgets::soft_bg(&t)),
+                        )
+                        .children(|ui| {
+                            ui.scroll().w_fill().h(160.0).children(|ui| {
+                                ui.text(&info.notes).text_sm();
+                            });
                         });
-                    });
-                }
-                ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
-                    if ui.button("关闭").outline().clicked() {
-                        close = true;
                     }
-                    if ui.button("打开下载页").primary().clicked() {
-                        open = true;
+                    ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+                        if ui.button("关闭").outline().clicked() {
+                            close = true;
+                        }
+                        if ui.button("打开下载页").primary().clicked() {
+                            open = true;
+                        }
+                    });
+                });
+            });
+        if open {
+            if let Err(e) = crate::winutil::open_url(&info.url) {
+                app.notify_error(e);
+            }
+            close = true;
+        }
+        if close || ui.dialog_dismissed("update_available") {
+            ui.close_dialog("update_available");
+        } else {
+            app.update_info = Some(info);
+        }
+    }
+
+    if let Some(mut draft) = app.settings_ui.bypass_draft.take() {
+        let mut save = false;
+        let mut cancel = false;
+        let _ = ui.dialog("proxy_bypass").title("系统代理绕过").children(|ui| {
+            ui.column().w_fill().gap(12.0).children(|ui| {
+                ui.text("每行一条规则，支持 * 通配符。留空表示不使用绕过列表。")
+                    .text_sm()
+                    .muted();
+                ui.text_input(&mut draft)
+                    .multiline(8)
+                    .mono()
+                    .w_fill()
+                    .placeholder("localhost\n*.local\n192.168.*")
+                    .aria_label("系统代理绕过");
+                ui.row().w_fill().justify_end().gap(8.0).children(|ui| {
+                    if ui.button("取消").outline().clicked() {
+                        cancel = true;
+                    }
+                    if ui.button("保存").primary().clicked() {
+                        save = true;
                     }
                 });
             });
         });
-    if open {
-        if let Err(e) = crate::winutil::open_url(&info.url) {
-            app.notify_error(e);
+        if save {
+            let normalized = crate::sysproxy::normalize_bypass(&draft);
+            if normalized != app.settings.proxy_bypass {
+                app.settings.proxy_bypass = normalized;
+                app.persist_prefs();
+            }
+            ui.close_dialog("proxy_bypass");
+        } else if cancel || ui.dialog_dismissed("proxy_bypass") {
+            ui.close_dialog("proxy_bypass");
+        } else {
+            app.settings_ui.bypass_draft = Some(draft);
         }
-        close = true;
-    }
-    if close || ui.dialog_dismissed("update_available") {
-        ui.close_dialog("update_available");
-    } else {
-        app.update_info = Some(info);
     }
 }
 

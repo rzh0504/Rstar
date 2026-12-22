@@ -10,7 +10,20 @@ use crate::store;
 use crate::winutil;
 
 const INTERNET_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-const BYPASS: &str = "localhost;127.*;<local>;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*";
+pub const DEFAULT_BYPASS: &str = "localhost;127.*;<local>;*.local;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*";
+
+/// Normalizes a bypass list typed as one entry per line or semicolon-separated.
+pub fn normalize_bypass(text: &str) -> String {
+    let mut entries: Vec<&str> = Vec::new();
+    for part in text.split([';', '\n', '\r']) {
+        let part = part.trim();
+        if part.is_empty() || entries.contains(&part) {
+            continue;
+        }
+        entries.push(part);
+    }
+    entries.join(";")
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SyncOutcome {
@@ -67,8 +80,10 @@ fn save_snapshot(snapshot: &Snapshot) {
 
 pub struct SystemProxy {
     applied_port: Option<u16>,
+    applied_bypass: Option<String>,
     snapshot: Option<Snapshot>,
     failed_port: Option<u16>,
+    failed_bypass: Option<String>,
     restore_failed: bool,
 }
 
@@ -76,8 +91,10 @@ impl SystemProxy {
     pub fn new() -> SystemProxy {
         SystemProxy {
             applied_port: None,
+            applied_bypass: None,
             snapshot: load_snapshot(),
             failed_port: None,
+            failed_bypass: None,
             restore_failed: false,
         }
     }
@@ -86,21 +103,31 @@ impl SystemProxy {
     pub fn inert() -> SystemProxy {
         SystemProxy {
             applied_port: None,
+            applied_bypass: None,
             snapshot: None,
             failed_port: None,
+            failed_bypass: None,
             restore_failed: false,
         }
     }
 
-    /// Keeps the Windows proxy pointed at `127.0.0.1:{port}` while `enabled`, restoring the
-    /// previous settings otherwise.
-    pub fn sync(&mut self, enabled: bool, port: u16) -> Result<SyncOutcome, String> {
+    /// Keeps the Windows proxy pointed at `127.0.0.1:{port}` with `bypass` while `enabled`,
+    /// restoring the previous settings otherwise.
+    pub fn sync(
+        &mut self,
+        enabled: bool,
+        port: u16,
+        bypass: &str,
+    ) -> Result<SyncOutcome, String> {
         if !cfg!(windows) {
             return Ok(SyncOutcome::Unchanged);
         }
         if enabled {
             self.restore_failed = false;
-            if self.applied_port == Some(port) || self.failed_port == Some(port) {
+            if self.applied_port == Some(port) && self.applied_bypass.as_deref() == Some(bypass) {
+                return Ok(SyncOutcome::Unchanged);
+            }
+            if self.failed_port == Some(port) && self.failed_bypass.as_deref() == Some(bypass) {
                 return Ok(SyncOutcome::Unchanged);
             }
             let first = self.snapshot.is_none();
@@ -114,10 +141,12 @@ impl SystemProxy {
             if let Some(snapshot) = &self.snapshot {
                 save_snapshot(snapshot);
             }
-            match apply(port) {
+            match apply(port, bypass) {
                 Ok(()) => {
                     self.applied_port = Some(port);
+                    self.applied_bypass = Some(bypass.to_string());
                     self.failed_port = None;
+                    self.failed_bypass = None;
                     Ok(if first {
                         SyncOutcome::Applied
                     } else {
@@ -126,6 +155,7 @@ impl SystemProxy {
                 }
                 Err(e) => {
                     self.failed_port = Some(port);
+                    self.failed_bypass = Some(bypass.to_string());
                     Err(format!("设置系统代理失败：{e}"))
                 }
             }
@@ -142,7 +172,9 @@ impl SystemProxy {
                 None => Ok(()),
             };
             self.applied_port = None;
+            self.applied_bypass = None;
             self.failed_port = None;
+            self.failed_bypass = None;
             match result {
                 Ok(()) => {
                     self.snapshot = None;
@@ -164,7 +196,7 @@ impl SystemProxy {
 
     pub fn restore(&mut self) {
         if cfg!(windows) {
-            let _ = self.sync(false, 0);
+            let _ = self.sync(false, 0, "");
         }
     }
 }
@@ -175,9 +207,9 @@ impl Drop for SystemProxy {
     }
 }
 
-fn apply(port: u16) -> Result<(), String> {
+fn apply(port: u16, bypass: &str) -> Result<(), String> {
     winutil::reg_set_str(INTERNET_SETTINGS, "ProxyServer", &format!("127.0.0.1:{port}"))?;
-    winutil::reg_set_str(INTERNET_SETTINGS, "ProxyOverride", BYPASS)?;
+    winutil::reg_set_str(INTERNET_SETTINGS, "ProxyOverride", bypass)?;
     winutil::reg_set_u32(INTERNET_SETTINGS, "ProxyEnable", 1)?;
     winutil::refresh_internet();
     Ok(())
@@ -198,4 +230,19 @@ fn restore(snapshot: &Snapshot) -> Result<(), String> {
     }
     winutil::refresh_internet();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_bypass;
+
+    #[test]
+    fn normalizes_bypass_lines_and_semicolons() {
+        assert_eq!(
+            normalize_bypass(" localhost \n\n*.local; 127.* ;; localhost \r\n"),
+            "localhost;*.local;127.*"
+        );
+        assert_eq!(normalize_bypass("   \n "), "");
+        assert_eq!(normalize_bypass("a;b"), "a;b");
+    }
 }

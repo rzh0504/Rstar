@@ -202,6 +202,7 @@ pub struct Settings {
     pub watchdog: bool,
     pub memory_limit: u32,
     pub unified_delay: bool,
+    pub proxy_bypass: String,
     pub autostart: bool,
     pub start_minimized: bool,
     pub close_to_tray: bool,
@@ -216,6 +217,7 @@ impl Default for Settings {
             watchdog: true,
             memory_limit: 48,
             unified_delay: true,
+            proxy_bypass: crate::sysproxy::DEFAULT_BYPASS.to_string(),
             autostart: false,
             start_minimized: false,
             close_to_tray: true,
@@ -248,6 +250,7 @@ pub fn font_spec(value: &str) -> Option<FontSpec> {
 pub struct SettingsUi {
     pub pending_port: Option<(u32, Instant)>,
     pub pending_memory_limit: Option<(u32, Instant)>,
+    pub bypass_draft: Option<String>,
 }
 
 pub struct Rstar {
@@ -470,7 +473,8 @@ impl Rstar {
         }
         let enabled = self.core.status.system_proxy && self.core.status.running;
         let port = self.core.status.mixed_port.min(u16::MAX as u32) as u16;
-        self.sys_proxy.sync(enabled, port)
+        self.sys_proxy
+            .sync(enabled, port, &self.settings.proxy_bypass)
     }
 
     fn core_options(&self) -> CoreOptions {
@@ -1004,6 +1008,12 @@ impl App for Rstar {
                 TrayAction::HotkeyFailed => {
                     self.hotkey_failed = true;
                     self.notify_warning("全局快捷键注册失败，可能已被其他程序占用");
+                }
+                TrayAction::SystemShutdown => {
+                    self.commit_all_pending_settings();
+                    self.persist_prefs();
+                    self.shutdown_services();
+                    app.quit();
                 }
             }
         }

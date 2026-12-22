@@ -8,6 +8,7 @@ pub enum TrayAction {
     Toggle,
     Quit,
     HotkeyFailed,
+    SystemShutdown,
 }
 
 #[cfg(windows)]
@@ -35,6 +36,8 @@ mod imp {
 
     const WM_DESTROY: u32 = 0x0002;
     const WM_CLOSE: u32 = 0x0010;
+    const WM_QUERYENDSESSION: u32 = 0x0011;
+    const WM_ENDSESSION: u32 = 0x0016;
     const WM_NULL: u32 = 0x0000;
     const WM_HOTKEY: u32 = 0x0312;
     const WM_LBUTTONUP: u32 = 0x0202;
@@ -403,6 +406,13 @@ mod imp {
                     }
                     WM_RBUTTONUP => unsafe { show_menu(hwnd) },
                     _ => {}
+                }
+                0
+            }
+            WM_QUERYENDSESSION => 1,
+            WM_ENDSESSION => {
+                if wparam != 0 {
+                    emit(TrayAction::SystemShutdown);
                 }
                 0
             }
