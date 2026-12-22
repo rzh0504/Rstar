@@ -1,17 +1,8 @@
-use std::collections::BTreeSet;
-
 use cpui::{Color, IconName, Motion, Rect, Style, Ui};
 
 use crate::app::{ProxySort, Rstar};
 use crate::model::{Delay, GroupKind, ProxyGroup};
 use crate::widgets;
-
-const DELAY_FILTERS: [(u32, &str); 4] = [
-    (0, "全部延迟"),
-    (250, "< 250 ms"),
-    (500, "< 500 ms"),
-    (1000, "< 1000 ms"),
-];
 
 fn delay_rank(delay: Delay) -> (u8, u32) {
     match delay {
@@ -124,24 +115,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let t = ui.theme();
     let accent_line = app.accent_line(&t);
 
-    let mut proto_set = BTreeSet::new();
-    for group in &app.core.groups {
-        for node in &group.nodes {
-            proto_set.insert(node.proto.clone());
-        }
-    }
-    let mut proto_options: Vec<(String, String)> = vec![(String::new(), "全部协议".to_string())];
-    for proto in proto_set {
-        proto_options.push((proto.clone(), proto));
-    }
-    if !app.proxy_ui.proto.is_empty()
-        && !proto_options
-            .iter()
-            .any(|(value, _)| value.eq_ignore_ascii_case(&app.proxy_ui.proto))
-    {
-        app.proxy_ui.proto.clear();
-    }
-
     let mut test_group: Option<String> = None;
     let mut picked: Option<(usize, usize)> = None;
     let mut toggle_group: Option<usize> = None;
@@ -188,22 +161,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     if sort_changed {
                         app.proxy_ui.sort = sort_pick;
                     }
-                    ui.combobox(&mut app.proxy_ui.proto, &proto_options)
-                        .small()
-                        .w(112.0)
-                        .aria_label("协议筛选");
-                    ui.combobox(&mut app.proxy_ui.delay_limit, &DELAY_FILTERS)
-                        .small()
-                        .w(122.0)
-                        .aria_label("延迟筛选");
                     ui.spacer();
                 });
 
                 let query = app.proxy_ui.query.trim().to_lowercase();
-                let proto_filter = app.proxy_ui.proto.to_lowercase();
-                let delay_limit = app.proxy_ui.delay_limit;
                 let sort = app.proxy_ui.sort;
-                let filtering = !query.is_empty() || !proto_filter.is_empty() || delay_limit != 0;
+                let filtering = !query.is_empty();
 
                 let mut shown_any = false;
                 for (gi, group) in app.core.groups.iter().enumerate() {
@@ -214,15 +177,10 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         .iter()
                         .enumerate()
                         .filter(|(_, node)| {
-                            let text_ok = query.is_empty()
+                            query.is_empty()
                                 || group_matches
                                 || node.name.to_lowercase().contains(&query)
-                                || node.proto.to_lowercase().contains(&query);
-                            let proto_ok = proto_filter.is_empty()
-                                || node.proto.to_lowercase() == proto_filter;
-                            let delay_ok = delay_limit == 0
-                                || matches!(node.delay, Delay::Ms(ms) if ms < delay_limit);
-                            text_ok && proto_ok && delay_ok
+                                || node.proto.to_lowercase().contains(&query)
                         })
                         .map(|(i, _)| i)
                         .collect();
@@ -350,9 +308,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 if pinned_y + bar_h > viewport.y + 0.5
                     && let Some(group) = app.core.groups.get(geom.gi)
                 {
-                    let filtering = !app.proxy_ui.query.trim().is_empty()
-                        || !app.proxy_ui.proto.is_empty()
-                        || app.proxy_ui.delay_limit != 0;
+                    let filtering = !app.proxy_ui.query.trim().is_empty();
                     let testing = app.core.testing.contains(&group.name);
                     let open = filtering || app.proxy_ui.expanded.contains(group.name.as_str());
                     let left = geom.card.x - area.x;

@@ -161,9 +161,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             items.sort_by(|&a, &b| {
                 let (ca, cb) = (a.conn(), b.conn());
                 let ord = match sort.column {
-                    0 => ca.host.to_lowercase().cmp(&cb.host.to_lowercase()),
-                    2 => ca.rule.cmp(&cb.rule),
-                    3 => ca.chain.cmp(&cb.chain),
                     4 => ca.up.cmp(&cb.up),
                     5 => ca.down.cmp(&cb.down),
                     _ => a.duration().cmp(&b.duration()),
@@ -180,10 +177,10 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         }
 
         let columns = [
-            TableColumn::new("主机").w_fill().sortable(),
+            TableColumn::new("主机").w_fill(),
             TableColumn::new("网络").w(48.0),
-            TableColumn::new("规则").w(206.0).sortable(),
-            TableColumn::new("链路").w(176.0).sortable(),
+            TableColumn::new("规则").w(206.0),
+            TableColumn::new("链路").w(176.0),
             TableColumn::new("上传").w(66.0).align(Align::End).sortable(),
             TableColumn::new("下载").w(72.0).align(Align::End).sortable(),
             TableColumn::new("时长").w(66.0).align(Align::End).sortable(),

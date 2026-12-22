@@ -105,10 +105,6 @@ pub struct ProxyUi {
     /// Names of proxy groups the user expanded; groups start collapsed.
     pub expanded: HashSet<String>,
     pub sort: ProxySort,
-    /// Protocol label filter; empty means all protocols.
-    pub proto: String,
-    /// Maximum delay in ms; 0 means all delays.
-    pub delay_limit: u32,
 }
 
 #[derive(Default)]
