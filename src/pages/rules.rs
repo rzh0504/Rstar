@@ -11,7 +11,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             &format!("共 {} 条规则，按顺序匹配", app.core.rules.len()),
             |ui| {
                 if ui
-                    .button("重新加载")
+                    .button("更新")
                     .icon(IconName::Refresh)
                     .outline()
                     .clicked()

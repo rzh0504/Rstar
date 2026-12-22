@@ -58,7 +58,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         let mut view = app.conn_ui.view;
         ui.row().w_fill().items_center().gap(10.0).children(|ui| {
             ui.text_input(&mut app.conn_ui.query)
-                .placeholder("搜索主机、规则、链路或进程")
                 .icon(IconName::Search)
                 .clearable()
                 .w(240.0);
@@ -178,13 +177,13 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
 
         let columns = [
             TableColumn::new("主机").w_fill(),
-            TableColumn::new("网络").w(48.0),
-            TableColumn::new("规则").w(206.0),
-            TableColumn::new("链路").w(176.0),
-            TableColumn::new("上传").w(66.0).align(Align::End).sortable(),
-            TableColumn::new("下载").w(72.0).align(Align::End).sortable(),
-            TableColumn::new("时长").w(66.0).align(Align::End).sortable(),
-            TableColumn::new("").w(34.0),
+            TableColumn::new("网络").w(42.0),
+            TableColumn::new("规则").w(112.0),
+            TableColumn::new("链路").w(104.0),
+            TableColumn::new("上传").w(58.0).align(Align::End).sortable(),
+            TableColumn::new("下载").w(62.0).align(Align::End).sortable(),
+            TableColumn::new("时长").w(54.0).align(Align::End).sortable(),
+            TableColumn::new("").w(30.0),
         ];
 
         let mut selected = app.conn_ui.selected.as_ref().and_then(|id| {
