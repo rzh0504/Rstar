@@ -118,6 +118,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                             .icon(IconName::Refresh)
                                             .icon_only()
                                             .small()
+                                            .ghost()
                                             .tooltip("更新订阅")
                                             .aria_label("更新订阅")
                                             .loading(updating)
@@ -141,35 +142,37 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         .text_sm()
                                         .muted();
                                 });
-                                let fraction = if profile.unlimited() {
-                                    0.0
-                                } else {
-                                    (profile.used_bytes as f64 / profile.total_bytes as f64)
-                                        .clamp(0.0, 1.0)
-                                };
-                                ui.column().w_fill().gap(5.0).children(|ui| {
-                                    ui.row().w_fill().justify_between().children(|ui| {
-                                        ui.text(format!(
-                                            "已用 {}",
-                                            fmt_bytes(profile.used_bytes)
-                                        ))
-                                        .text_sm()
-                                        .muted();
-                                        if profile.unlimited() {
-                                            ui.text("不限流量").text_sm().muted();
-                                        } else {
+                                if profile.has_usage {
+                                    let fraction = if profile.unlimited() {
+                                        0.0
+                                    } else {
+                                        (profile.used_bytes as f64 / profile.total_bytes as f64)
+                                            .clamp(0.0, 1.0)
+                                    };
+                                    ui.column().w_fill().gap(5.0).children(|ui| {
+                                        ui.row().w_fill().justify_between().children(|ui| {
                                             ui.text(format!(
-                                                "共 {}",
-                                                fmt_bytes(profile.total_bytes)
+                                                "已用 {}",
+                                                fmt_bytes(profile.used_bytes)
                                             ))
                                             .text_sm()
                                             .muted();
+                                            if profile.unlimited() {
+                                                ui.text("不限流量").text_sm().muted();
+                                            } else {
+                                                ui.text(format!(
+                                                    "共 {}",
+                                                    fmt_bytes(profile.total_bytes)
+                                                ))
+                                                .text_sm()
+                                                .muted();
+                                            }
+                                        });
+                                        if !profile.unlimited() {
+                                            ui.progress(fraction).aria_label("流量使用");
                                         }
                                     });
-                                    if !profile.unlimited() {
-                                        ui.progress(fraction).aria_label("流量使用");
-                                    }
-                                });
+                                }
                             },
                         );
                         let menu_theme = crate::theme::menu_theme(&t);

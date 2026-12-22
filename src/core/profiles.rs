@@ -88,6 +88,7 @@ pub fn ensure_loaded(paths: &Paths) -> Vec<Profile> {
             nodes: 0,
             used_bytes: 0,
             total_bytes: 0,
+            has_usage: false,
             interval_hours: 0,
             active: true,
             updating: false,
@@ -125,6 +126,12 @@ fn read_meta(paths: &Paths) -> Vec<Profile> {
         if id == 0 {
             continue;
         }
+        let used_bytes = item.get("used_bytes").and_then(Value::as_u64).unwrap_or(0);
+        let total_bytes = item.get("total_bytes").and_then(Value::as_u64).unwrap_or(0);
+        let has_usage = item
+            .get("has_usage")
+            .and_then(Value::as_bool)
+            .unwrap_or(used_bytes > 0 || total_bytes > 0);
         out.push(Profile {
             id,
             name: item
@@ -139,8 +146,9 @@ fn read_meta(paths: &Paths) -> Vec<Profile> {
                 .to_string(),
             updated_secs: item.get("updated").and_then(Value::as_u64).unwrap_or(0),
             nodes: item.get("nodes").and_then(Value::as_u64).unwrap_or(0) as u32,
-            used_bytes: item.get("used_bytes").and_then(Value::as_u64).unwrap_or(0),
-            total_bytes: item.get("total_bytes").and_then(Value::as_u64).unwrap_or(0),
+            used_bytes,
+            total_bytes,
+            has_usage,
             interval_hours: item
                 .get("interval_hours")
                 .and_then(Value::as_u64)
@@ -166,6 +174,7 @@ pub fn save(paths: &Paths, profiles: &[Profile]) {
                 "nodes": p.nodes,
                 "used_bytes": p.used_bytes,
                 "total_bytes": p.total_bytes,
+                "has_usage": p.has_usage,
                 "interval_hours": p.interval_hours,
                 "active": p.active,
             })
@@ -529,6 +538,7 @@ pub struct Download {
     pub name: Option<String>,
     pub used_bytes: u64,
     pub total_bytes: u64,
+    pub has_usage: bool,
     pub interval_hours: Option<u32>,
 }
 
@@ -594,21 +604,24 @@ pub fn download(url: &str, tmp_dir: &Path) -> Result<Download, String> {
     if body.trim().is_empty() {
         return Err("订阅内容为空".into());
     }
-    let (name, used_bytes, total_bytes, interval_hours) = parse_download_headers(&headers);
+    let (name, used_bytes, total_bytes, has_usage, interval_hours) =
+        parse_download_headers(&headers);
     Ok(Download {
         body,
         name,
         used_bytes,
         total_bytes,
+        has_usage,
         interval_hours,
     })
 }
 
-fn parse_download_headers(text: &str) -> (Option<String>, u64, u64, Option<u32>) {
+fn parse_download_headers(text: &str) -> (Option<String>, u64, u64, bool, Option<u32>) {
     let mut title: Option<String> = None;
     let mut disposition_name: Option<String> = None;
     let mut used = 0u64;
     let mut total = 0u64;
+    let mut has_usage = false;
     let mut interval: Option<u32> = None;
     for line in text.lines() {
         let Some((key, value)) = line.split_once(':') else {
@@ -618,6 +631,7 @@ fn parse_download_headers(text: &str) -> (Option<String>, u64, u64, Option<u32>)
         let value = value.trim();
         match key.as_str() {
             "subscription-userinfo" => {
+                has_usage = true;
                 let mut upload = 0u64;
                 let mut download_bytes = 0u64;
                 for part in value.split(';') {
@@ -658,7 +672,7 @@ fn parse_download_headers(text: &str) -> (Option<String>, u64, u64, Option<u32>)
             _ => {}
         }
     }
-    (title.or(disposition_name), used, total, interval)
+    (title.or(disposition_name), used, total, has_usage, interval)
 }
 
 fn parse_disposition(value: &str) -> Option<String> {
@@ -859,19 +873,30 @@ mod tests {
     #[test]
     fn parses_subscription_headers() {
         let headers = "HTTP/1.1 302 Found\r\nLocation: /x\r\n\r\nHTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename*=UTF-8''%E6%B5%8B%E8%AF%95.yaml\r\nprofile-update-interval: 12\r\nprofile-title: base64:5rWL6K+V6K6i6ZiF\r\nsubscription-userinfo: upload=1048576; download=2097152; total=1073741824\r\n\r\n";
-        let (name, used, total, interval) = parse_download_headers(headers);
+        let (name, used, total, has_usage, interval) = parse_download_headers(headers);
         assert_eq!(name.as_deref(), Some("测试订阅"));
         assert_eq!(used, 3 * 1024 * 1024);
         assert_eq!(total, 1024 * 1024 * 1024);
+        assert!(has_usage);
         assert_eq!(interval, Some(12));
     }
 
     #[test]
     fn keeps_userinfo_from_redirect_response() {
         let headers = "HTTP/1.1 302 Found\r\nsubscription-userinfo: upload=100; download=200; total=1000000\r\nLocation: /x\r\n\r\nHTTP/1.1 200 OK\r\ncontent-type: text/yaml\r\n\r\n";
-        let (_, used, total, _) = parse_download_headers(headers);
+        let (_, used, total, has_usage, _) = parse_download_headers(headers);
         assert_eq!(used, 300);
         assert_eq!(total, 1000000);
+        assert!(has_usage);
+    }
+
+    #[test]
+    fn detects_missing_userinfo() {
+        let headers = "HTTP/1.1 200 OK\r\ncontent-type: text/yaml\r\n\r\n";
+        let (_, used, total, has_usage, _) = parse_download_headers(headers);
+        assert_eq!(used, 0);
+        assert_eq!(total, 0);
+        assert!(!has_usage);
     }
 
     #[test]
@@ -908,6 +933,7 @@ mod tests {
         assert_eq!(dl.name.as_deref(), Some("test.yaml"));
         assert_eq!(dl.used_bytes, 300);
         assert_eq!(dl.total_bytes, 1_000_000);
+        assert!(dl.has_usage);
         assert_eq!(dl.interval_hours, Some(6));
     }
 }

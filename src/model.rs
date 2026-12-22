@@ -147,6 +147,7 @@ pub struct Profile {
     pub nodes: u32,
     pub used_bytes: u64,
     pub total_bytes: u64,
+    pub has_usage: bool,
     pub interval_hours: u32,
     pub active: bool,
     pub updating: bool,

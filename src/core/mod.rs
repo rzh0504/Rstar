@@ -130,6 +130,7 @@ struct ProfileUpdate {
     nodes: u32,
     used_bytes: u64,
     total_bytes: u64,
+    has_usage: bool,
     interval_hours: Option<u32>,
     apply_error: Option<String>,
 }
@@ -139,6 +140,7 @@ struct Downloaded {
     nodes: u32,
     used_bytes: u64,
     total_bytes: u64,
+    has_usage: bool,
     interval_hours: Option<u32>,
     title: Option<String>,
     apply_error: Option<String>,
@@ -653,6 +655,7 @@ impl Core {
                                 profile.nodes = upd.nodes;
                                 profile.used_bytes = upd.used_bytes;
                                 profile.total_bytes = upd.total_bytes;
+                                profile.has_usage = upd.has_usage;
                                 if let Some(hours) = upd.interval_hours {
                                     profile.interval_hours = hours;
                                 }
@@ -1076,6 +1079,7 @@ impl Core {
             nodes: 0,
             used_bytes: 0,
             total_bytes: 0,
+            has_usage: false,
             interval_hours: 24,
             active: false,
             updating: true,
@@ -1091,6 +1095,7 @@ impl Core {
                         nodes: d.nodes,
                         used_bytes: d.used_bytes,
                         total_bytes: d.total_bytes,
+                        has_usage: d.has_usage,
                         interval_hours: Some(d.interval_hours.unwrap_or(24)),
                         apply_error: d.apply_error,
                     },
@@ -1136,6 +1141,7 @@ impl Core {
             nodes,
             used_bytes: 0,
             total_bytes: 0,
+            has_usage: false,
             interval_hours: 0,
             active: false,
             updating: true,
@@ -1161,6 +1167,7 @@ impl Core {
                     nodes,
                     used_bytes: 0,
                     total_bytes: 0,
+                    has_usage: false,
                     interval_hours: Some(0),
                     apply_error: None,
                 })
@@ -1194,6 +1201,7 @@ impl Core {
                 nodes: d.nodes,
                 used_bytes: d.used_bytes,
                 total_bytes: d.total_bytes,
+                has_usage: d.has_usage,
                 interval_hours: d.interval_hours,
                 apply_error: d.apply_error,
             });
@@ -1227,6 +1235,7 @@ impl Core {
                         nodes: d.nodes,
                         used_bytes: d.used_bytes,
                         total_bytes: d.total_bytes,
+                        has_usage: d.has_usage,
                         interval_hours: d.interval_hours,
                         apply_error: d.apply_error,
                     });
@@ -2435,6 +2444,7 @@ fn download_into_profile(
         nodes: profiles::count_proxies(&dl.body),
         used_bytes: dl.used_bytes,
         total_bytes: dl.total_bytes,
+        has_usage: dl.has_usage,
         interval_hours: dl.interval_hours,
         title: dl.name,
         apply_error,
