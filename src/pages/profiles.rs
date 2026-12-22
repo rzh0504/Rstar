@@ -101,9 +101,10 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     let active = profile.active;
                     let updating = profile.updating;
                     ui.key(profile.id, |ui| {
+                        let tint = if t.is_dark() { 0.32 } else { 0.15 };
                         let card = widgets::card_flat(
                             ui,
-                            active.then_some(t.accent.alpha(0.5)),
+                            active.then(|| widgets::soft_bg(&t).mix(t.accent, tint)),
                             |ui| {
                                 ui.row().w_fill().items_center().gap(8.0).children(|ui| {
                                     ui.text(&profile.name)

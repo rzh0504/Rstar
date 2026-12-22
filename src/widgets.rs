@@ -12,22 +12,19 @@ pub fn soft_bg(t: &Theme) -> Color {
     group_colors(t).0
 }
 
-/// A flat card: borderless tinted block (an optional 1px `border` for highlighted cards).
+/// A flat card: borderless block fill, optionally tinted with `fill` instead of the default.
 pub fn card_flat(
     ui: &mut Ui<'_>,
-    border: Option<Color>,
+    fill: Option<Color>,
     content: impl FnOnce(&mut Ui<'_>),
 ) -> Response {
     let t = ui.theme();
-    let mut style = Style::column()
+    let style = Style::column()
         .w_fill()
         .p(t.spacing * 2.0)
         .gap(t.spacing * 1.5)
-        .bg(soft_bg(&t))
+        .bg(fill.unwrap_or_else(|| soft_bg(&t)))
         .rounded(t.radius_lg + 2.0);
-    if let Some(color) = border {
-        style = style.border(1.0, color);
-    }
     ui.container(style).children_with_response(content).1
 }
 
