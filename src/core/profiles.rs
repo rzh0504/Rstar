@@ -182,6 +182,7 @@ pub fn save(paths: &Paths, profiles: &[Profile]) {
 
 /// Builds the core config YAML: the profile with Rstar-managed top-level keys injected.
 pub fn build_core_config(profile_yaml: &str, cfg: &RuntimeConfig) -> String {
+    let tun = managed_tun_block(profile_yaml, cfg.tun);
     let managed = [
         ("mixed-port", cfg.mixed_port.to_string()),
         ("allow-lan", cfg.allow_lan.to_string()),
@@ -200,8 +201,58 @@ pub fn build_core_config(profile_yaml: &str, cfg: &RuntimeConfig) -> String {
                 "0".into()
             },
         ),
+        ("tun", tun),
     ];
     inject_managed(profile_yaml, &managed)
+}
+
+fn managed_tun_block(yaml: &str, enabled: bool) -> String {
+    let mut body = Vec::new();
+    let mut indent = 2usize;
+    let mut lines = yaml.lines().peekable();
+    while let Some(line) = lines.next() {
+        if line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("tun:")
+            && rest.trim().is_empty()
+        {
+            let mut child_indent = None;
+            while let Some(&next) = lines.peek() {
+                let next_trimmed = next.trim_start();
+                if !next.starts_with(' ') && !next.starts_with('\t') {
+                    break;
+                }
+                let line = lines.next().unwrap_or_default();
+                if next_trimmed.is_empty() {
+                    body.push(line.to_string());
+                    continue;
+                }
+                let leading = line.len() - next_trimmed.len();
+                let at_child = *child_indent.get_or_insert(leading) == leading;
+                if at_child && next_trimmed.starts_with("enable:") {
+                    continue;
+                }
+                indent = leading.min(indent).max(2);
+                body.push(line.to_string());
+            }
+            break;
+        }
+    }
+    if body.iter().all(|line| line.trim().is_empty()) {
+        body = vec![
+            "  auto-detect-interface: true".into(),
+            "  auto-route: true".into(),
+            "  dns-hijack:".into(),
+            "  - any:53".into(),
+            "  stack: gvisor".into(),
+        ];
+        indent = 2;
+    }
+    let mut out = vec![format!("{}enable: {enabled}", " ".repeat(indent))];
+    out.extend(body);
+    out.join("\n")
 }
 
 /// Builds the core config after applying the profile's override YAML and JS script.
@@ -375,11 +426,14 @@ pub fn inject_managed(yaml: &str, managed: &[(&str, String)]) -> String {
     if lines.peek().is_some_and(|line| line.trim_end() == "---") {
         out.push(lines.next().unwrap_or_default().to_string());
     }
-    out.extend(
-        managed
-            .iter()
-            .map(|(key, value)| format!("{key}: {value}")),
-    );
+    for (key, value) in managed {
+        if value.contains('\n') {
+            out.push(format!("{key}:"));
+            out.extend(value.lines().map(str::to_string));
+        } else {
+            out.push(format!("{key}: {value}"));
+        }
+    }
     while let Some(line) = lines.next() {
         let trimmed_start = line.trim_start();
         let is_top = !line.starts_with(' ')
@@ -734,6 +788,25 @@ mod tests {
         assert!(out.contains("  - name: a\n    type: ss\n"));
         assert!(out.contains("# keep me\n"));
         assert!(out.contains("rules:\n  - MATCH,DIRECT\n"));
+    }
+
+    #[test]
+    fn manages_tun_enable_and_keeps_profile_options() {
+        let yaml = "tun:\n  enable: true\n  stack: gvisor\n  auto-route: true\nproxies:\n  - name: a\n    type: ss\n";
+        let cfg = RuntimeConfig {
+            mixed_port: 7890,
+            allow_lan: false,
+            watchdog: true,
+            memory_limit_mb: 48,
+            unified_delay: true,
+            controller_port: 19090,
+            secret: "s3cret".into(),
+            active_id: 1,
+            tun: false,
+        };
+        let out = build_core_config(yaml, &cfg);
+        assert!(out.contains("tun:\n  enable: false\n  stack: gvisor\n  auto-route: true\n"));
+        assert!(!out.contains("enable: true"));
     }
 
     #[test]
