@@ -1,8 +1,16 @@
 use cpui::{IconName, Motion, Style, Ui};
 
 use crate::app::Rstar;
-use crate::model::GroupKind;
+use crate::model::{Delay, GroupKind};
 use crate::widgets;
+
+fn delay_rank(delay: Delay) -> (u8, u32) {
+    match delay {
+        Delay::Ms(ms) => (0, ms),
+        Delay::Untested => (1, 0),
+        Delay::Timeout => (2, 0),
+    }
+}
 
 fn group_icon(kind: GroupKind) -> IconName {
     match kind {
@@ -56,7 +64,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             for (gi, group) in app.core.groups.iter().enumerate() {
                 let group_matches =
                     !query.is_empty() && group.name.to_lowercase().contains(&query);
-                let matches: Vec<usize> = group
+                let mut matches: Vec<usize> = group
                     .nodes
                     .iter()
                     .enumerate()
@@ -68,6 +76,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     })
                     .map(|(i, _)| i)
                     .collect();
+                matches.sort_by_key(|&ni| delay_rank(group.nodes[ni].delay));
                 if matches.is_empty() {
                     continue;
                 }
