@@ -2089,12 +2089,18 @@ fn parse_proxies(value: &Value) -> (Vec<ProxyGroup>, u32) {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
+            let icon = entry
+                .get("icon")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             groups.push(ProxyGroup {
                 name: name.clone(),
                 kind: GroupKind::from_api(kind),
                 nodes: members,
                 selected,
                 fixed,
+                icon,
             });
         } else if !BUILTIN_PROXIES.contains(&name.as_str()) {
             nodes.insert(name.clone());
@@ -2535,7 +2541,7 @@ mod tests {
                 "hk":{"name":"hk","type":"Vless","udp":true,"xudp":true,"history":[{"time":"t","delay":42}]},
                 "dead":{"name":"dead","type":"Shadowsocks","history":[{"time":"t","delay":0}]},
                 "GLOBAL":{"name":"GLOBAL","type":"Selector","now":"hk","hidden":true,"all":["DIRECT","hk"]},
-                "Proxy":{"name":"Proxy","type":"Selector","now":"hk","all":["hk","dead","DIRECT"]}
+                "Proxy":{"name":"Proxy","type":"Selector","now":"hk","icon":"https://example.com/icon.png","all":["hk","dead","DIRECT"]}
             }}"#,
         )
         .unwrap();
@@ -2548,6 +2554,7 @@ mod tests {
         assert_eq!(global.nodes.len(), 2);
         let group = groups.iter().find(|g| g.name == "Proxy").unwrap();
         assert_eq!(group.selected, 0);
+        assert_eq!(group.icon, "https://example.com/icon.png");
         assert_eq!(group.nodes[0].proto, "Vless");
         assert_eq!(group.nodes[0].tags, ["UDP", "XUDP"]);
         assert_eq!(group.nodes[0].delay, Delay::Ms(42));
@@ -2576,6 +2583,7 @@ mod tests {
                 nodes: vec![test_node("Main", "分组")],
                 selected: 0,
                 fixed: String::new(),
+                icon: String::new(),
             },
             ProxyGroup {
                 name: "Main".into(),
@@ -2583,6 +2591,7 @@ mod tests {
                 nodes: vec![test_node("Auto", "分组"), test_node("Manual", "分组")],
                 selected: 0,
                 fixed: String::new(),
+                icon: String::new(),
             },
             ProxyGroup {
                 name: "Auto".into(),
@@ -2590,6 +2599,7 @@ mod tests {
                 nodes: vec![test_node("hk", "Vless")],
                 selected: 0,
                 fixed: String::new(),
+                icon: String::new(),
             },
             ProxyGroup {
                 name: "Manual".into(),
@@ -2597,6 +2607,7 @@ mod tests {
                 nodes: vec![test_node("hk", "Vless")],
                 selected: 0,
                 fixed: String::new(),
+                icon: String::new(),
             },
         ];
         core.rules = vec![RuleEntry {

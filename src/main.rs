@@ -4,6 +4,7 @@ mod app;
 mod code_editor;
 mod code_format;
 mod core;
+mod group_icons;
 mod icon;
 mod instance;
 mod logfile;

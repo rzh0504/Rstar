@@ -1,4 +1,4 @@
-use cpui::{Color, CursorIcon, IconName, Motion, Rect, Style, Ui};
+use cpui::{Bitmap, Color, CursorIcon, IconName, Motion, Rect, Style, Ui};
 
 use crate::app::{ProxySort, Rstar};
 use crate::model::{Delay, GroupKind, Mode, ProxyGroup};
@@ -97,6 +97,7 @@ struct HeaderEvents {
 
 struct HeaderParams<'a> {
     group: &'a ProxyGroup,
+    icon: Option<&'a Bitmap>,
     open: bool,
     testing: bool,
     sort: ProxySort,
@@ -120,9 +121,13 @@ fn group_header(
         .children_with_response(|ui| {
             ui.column().w_fill().gap(5.0).children(|ui| {
                 ui.row().w_fill().items_center().gap(6.0).children(|ui| {
-                    ui.icon(group_icon(group.kind))
-                        .size(16.0)
-                        .text_color(params.accent);
+                    if let Some(bitmap) = params.icon {
+                        ui.image(bitmap).size(16.0, 16.0);
+                    } else {
+                        ui.icon(group_icon(group.kind))
+                            .size(16.0)
+                            .text_color(params.accent);
+                    }
                     ui.text(&group.name).font_semibold().text_size(15.0).truncate();
                 });
                 ui.row().w_fill().items_center().gap(6.0).children(|ui| {
@@ -285,6 +290,18 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let pending_locate = app.proxy_ui.locate_group.clone();
     let mut locate_rect: Option<Rect> = None;
     let default_sort = app.settings.proxy_sort;
+    let icon_urls: Vec<String> = display_groups
+        .iter()
+        .filter_map(|&gi| app.core.groups.get(gi))
+        .map(|group| group.icon.clone())
+        .filter(|url| !url.is_empty())
+        .collect();
+    let proxy_port = app
+        .core
+        .status
+        .running
+        .then_some(app.core.status.mixed_port.min(u16::MAX as u32) as u16);
+    app.group_icons.ensure(&icon_urls, &ui.waker(), proxy_port);
     for group in &app.core.groups {
         app.proxy_ui
             .group_sort
@@ -316,6 +333,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 let mut shown_any = false;
                 for &gi in &display_groups {
                     let group = &app.core.groups[gi];
+                    let icon = app.group_icons.bitmap(&group.icon);
                     if group.nodes.is_empty() {
                         continue;
                     }
@@ -360,6 +378,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 gi,
                                 &HeaderParams {
                                     group,
+                                    icon,
                                     open,
                                     testing,
                                     sort,
@@ -496,6 +515,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         .copied()
                         .unwrap_or(app.settings.proxy_sort);
                     let hide_failed = app.proxy_ui.hide_failed.contains(group.name.as_str());
+                    let icon = app.group_icons.bitmap(&group.icon);
                     let left = geom.card.x - area.x;
                     let top = pinned_y - area.y;
                     let style = Style::column()
@@ -512,6 +532,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             geom.gi,
                             &HeaderParams {
                                 group,
+                                icon,
                                 open,
                                 testing,
                                 sort,

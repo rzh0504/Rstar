@@ -129,6 +129,7 @@ pub struct ProxyGroup {
     pub nodes: Vec<ProxyNode>,
     pub selected: usize,
     pub fixed: String,
+    pub icon: String,
 }
 
 impl ProxyGroup {

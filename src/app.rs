@@ -276,6 +276,7 @@ pub struct Rstar {
     pub light_scheme: usize,
     pub dark_scheme: usize,
     pub proxy_ui: ProxyUi,
+    pub group_icons: crate::group_icons::GroupIcons,
     pub profile_ui: ProfileUi,
     pub editor: Option<EditorState>,
     pub conn_ui: ConnUi,
@@ -314,6 +315,7 @@ impl Rstar {
             light_scheme: 0,
             dark_scheme: 0,
             proxy_ui: ProxyUi::default(),
+            group_icons: crate::group_icons::GroupIcons::default(),
             profile_ui: ProfileUi::default(),
             editor: None,
             conn_ui: ConnUi::default(),
@@ -781,6 +783,7 @@ impl App for Rstar {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.core.attach_waker(ui.waker());
         self.drain_core();
+        self.group_icons.poll();
         if !self.appearance_synced {
             self.appearance_synced = true;
             let (light, dark) = self.themes();
