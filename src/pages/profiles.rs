@@ -1,8 +1,11 @@
-use cpui::{FileDialog, FileDialogOutcome, IconName, Ui};
+use cpui::{FileDialog, FileDialogOutcome, IconName, Rect, Ui};
 
 use crate::app::{EditorKind, ProfileEditState, Rstar};
 use crate::model::{fmt_ago, fmt_bytes};
 use crate::widgets;
+
+#[derive(Clone, Copy)]
+struct DragProfile(u64);
 
 enum ProfileAction {
     Activate(u64),
@@ -12,6 +15,11 @@ enum ProfileAction {
     EditInfo(u64),
     EditOverride(u64),
     EditScript(u64),
+    Reorder {
+        id: u64,
+        target: u64,
+        after: bool,
+    },
 }
 
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
@@ -36,6 +44,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let any_updating = app.core.profiles.iter().any(|p| p.updating);
     let any_updatable = app.core.profiles.iter().any(|p| !p.url.is_empty());
     let mut action: Option<ProfileAction> = None;
+    let mut drop_indicator: Option<(cpui::Rect, bool)> = None;
 
     ui.scroll().fill().children(|ui| {
         ui.column().w_fill().p(24.0).gap(14.0).children(|ui| {
@@ -134,9 +143,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                     if profile.has_override {
                                         ui.badge("覆写");
                                     }
-                                    if profile.has_script {
-                                        ui.badge("脚本");
-                                    }
                                     ui.spacer();
                                     ui.text(format!("更新于 {}", fmt_ago(profile.updated_secs)))
                                         .text_sm()
@@ -176,6 +182,23 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 });
                             },
                         );
+                        ui.drag_source(&card, || DragProfile(profile.id));
+                        let mut target = ui.drop_target::<DragProfile>(&card);
+                        let after = target.pointer_relative().is_some_and(|(rx, _)| rx >= 0.5);
+                        if target.hovered()
+                            && target.payload().is_some_and(|drag| drag.0 != profile.id)
+                        {
+                            drop_indicator = Some((card.rect(), after));
+                        }
+                        if let Some(drag) = target.drop()
+                            && drag.0 != profile.id
+                        {
+                            action = Some(ProfileAction::Reorder {
+                                id: drag.0,
+                                target: profile.id,
+                                after,
+                            });
+                        }
                         let menu_theme = crate::theme::menu_theme(&t);
                         ui.with_theme(menu_theme, |ui| {
                             ui.context_menu(&card).children(|ui| {
@@ -232,6 +255,31 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     });
                 }
             });
+            if let Some((rect, after)) = drop_indicator {
+                let x = if after {
+                    rect.x + rect.w + 4.5
+                } else {
+                    rect.x - 7.5
+                };
+                let accent = t.accent;
+                ui.overlay(cpui::Place::At(x, rect.y)).children(|ui| {
+                    ui.canvas(3.0, rect.h).pointer_events_none().paint(|p| {
+                        p.rounded(Rect::new(0.0, 0.0, 3.0, rect.h), 1.5, accent);
+                    });
+                });
+            }
+            if let Some(DragProfile(id)) = ui.drag_payload::<DragProfile>()
+                && let Some(name) = app
+                    .core
+                    .profiles
+                    .iter()
+                    .find(|p| p.id == *id)
+                    .map(|p| p.name.clone())
+            {
+                ui.drag_preview(|ui| {
+                    ui.text(name).font_semibold();
+                });
+            }
         });
     });
 
@@ -275,6 +323,9 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             if app.open_editor(id, EditorKind::Script) {
                 crate::pages::editor::open_window(ui);
             }
+        }
+        ProfileAction::Reorder { id, target, after } => {
+            app.core.move_profile(id, target, after);
         }
     }
 }

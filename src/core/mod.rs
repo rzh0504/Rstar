@@ -1335,6 +1335,12 @@ impl Core {
         Ok(())
     }
 
+    pub fn move_profile(&mut self, id: u64, target_id: u64, after: bool) {
+        if profiles::move_profile(&mut self.profiles, id, target_id, after) {
+            profiles::save(&self.paths, &self.profiles);
+        }
+    }
+
     pub fn override_text(&self, id: u64) -> String {
         fs::read_to_string(self.paths.override_file(id)).unwrap_or_default()
     }

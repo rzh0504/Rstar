@@ -189,6 +189,29 @@ pub fn save(paths: &Paths, profiles: &[Profile]) {
     }
 }
 
+/// Moves the profile `id` beside `target_id`; returns whether the order changed.
+pub fn move_profile(profiles: &mut Vec<Profile>, id: u64, target_id: u64, after: bool) -> bool {
+    if id == target_id {
+        return false;
+    }
+    let Some(from) = profiles.iter().position(|p| p.id == id) else {
+        return false;
+    };
+    let Some(target) = profiles.iter().position(|p| p.id == target_id) else {
+        return false;
+    };
+    let mut to = if after { target + 1 } else { target };
+    if from < to {
+        to -= 1;
+    }
+    if from == to {
+        return false;
+    }
+    let profile = profiles.remove(from);
+    profiles.insert(to, profile);
+    true
+}
+
 /// Builds the core config YAML: the profile with Rstar-managed top-level keys injected.
 pub fn build_core_config(profile_yaml: &str, cfg: &RuntimeConfig) -> String {
     let tun = managed_tun_block(profile_yaml, cfg.tun);
@@ -773,6 +796,41 @@ fn quiet(cmd: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_profile(id: u64) -> Profile {
+        Profile {
+            id,
+            name: format!("p{id}"),
+            url: String::new(),
+            updated_secs: 0,
+            nodes: 0,
+            used_bytes: 0,
+            total_bytes: 0,
+            has_usage: false,
+            interval_hours: 0,
+            active: false,
+            updating: false,
+            has_override: false,
+            has_script: false,
+        }
+    }
+
+    #[test]
+    fn moves_profiles_before_after_and_across_rows() {
+        let mut profiles = vec![test_profile(1), test_profile(2), test_profile(3), test_profile(4)];
+        assert!(move_profile(&mut profiles, 1, 3, true));
+        let ids: Vec<u64> = profiles.iter().map(|p| p.id).collect();
+        assert_eq!(ids, [2, 3, 1, 4]);
+        assert!(move_profile(&mut profiles, 4, 2, false));
+        let ids: Vec<u64> = profiles.iter().map(|p| p.id).collect();
+        assert_eq!(ids, [4, 2, 3, 1]);
+        assert!(!move_profile(&mut profiles, 4, 2, false));
+        assert!(move_profile(&mut profiles, 4, 2, true));
+        let ids: Vec<u64> = profiles.iter().map(|p| p.id).collect();
+        assert_eq!(ids, [2, 4, 3, 1]);
+        assert!(!move_profile(&mut profiles, 4, 4, false));
+        assert!(!move_profile(&mut profiles, 99, 2, false));
+    }
 
     #[test]
     fn injects_managed_keys_and_drops_profile_copies() {
