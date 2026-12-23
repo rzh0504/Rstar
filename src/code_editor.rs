@@ -319,6 +319,7 @@ impl CodeEditor {
         self.record(Some(2));
         self.text.replace_range(prev..self.caret, "");
         self.caret = prev;
+        self.anchor = None;
         self.reindex();
         true
     }
@@ -337,6 +338,7 @@ impl CodeEditor {
             .unwrap_or(0);
         self.record(Some(3));
         self.text.replace_range(self.caret..self.caret + len, "");
+        self.anchor = None;
         self.reindex();
         true
     }
@@ -1672,6 +1674,9 @@ pub fn show(ui: &mut Ui<'_>, editor: &mut CodeEditor, syntax: Syntax, placeholde
             editor.anchor = None;
         }
         editor.caret = pos;
+        if editor.anchor == Some(editor.caret) {
+            editor.anchor = None;
+        }
         editor.selecting = true;
         changed = true;
     } else if editor.selecting && pointer_down {
@@ -1682,6 +1687,9 @@ pub fn show(ui: &mut Ui<'_>, editor: &mut CodeEditor, syntax: Syntax, placeholde
                 editor.anchor = Some(editor.caret);
             }
             editor.caret = pointer_byte(ui, editor, &look, rect, px, py);
+            if editor.anchor == Some(editor.caret) {
+                editor.anchor = None;
+            }
             changed = true;
         }
     } else if !pointer_down {
@@ -2087,6 +2095,25 @@ mod tests {
                 assert!(editor.text.is_char_boundary(start + i));
             }
         }
+    }
+
+    #[test]
+    fn deleting_clears_stale_anchor_at_caret() {
+        let mut editor = CodeEditor::new("a🚀b".into());
+        editor.caret = 5;
+        editor.anchor = Some(5);
+        assert!(editor.backspace());
+        assert_eq!(editor.text, "ab");
+        assert_eq!(editor.caret, 1);
+        assert!(editor.anchor.is_none());
+        assert!(editor.backspace());
+        assert_eq!(editor.text, "b");
+        let mut editor = CodeEditor::new("a🚀b".into());
+        editor.caret = 1;
+        editor.anchor = Some(1);
+        assert!(editor.delete());
+        assert_eq!(editor.text, "ab");
+        assert_eq!(editor.anchor, None);
     }
 
     #[test]
