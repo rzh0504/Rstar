@@ -52,6 +52,8 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
         ),
     };
     let window_title = format!("{kind_title} · {}", state.profile_name);
+    let format_shortcut = Shortcut::command('f').shift();
+    let format_tip = format!("格式化 ({format_shortcut})");
     if ui.shortcut_pressed(Shortcut::command('f'))
         || ui.shortcut_pressed(Shortcut::command('h'))
     {
@@ -64,6 +66,7 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
     }
     let mut win_action = None;
     let mut save = ui.shortcut_pressed(Shortcut::command('s')) && state.modified();
+    let mut do_format = ui.shortcut_pressed(format_shortcut);
     let mut cancel = false;
     let mut close_editor = false;
     let mut notice: Option<String> = None;
@@ -140,6 +143,14 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
                         .children(|ui| {
                             ui.text(hint).text_sm().muted().truncate();
                             ui.row().gap(8.0).items_center().children(|ui| {
+                                if ui
+                                    .button("格式化")
+                                    .outline()
+                                    .tooltip(format_tip.clone())
+                                    .clicked()
+                                {
+                                    do_format = true;
+                                }
                                 if ui.button("取消").outline().clicked() {
                                     cancel = true;
                                 }
@@ -314,6 +325,39 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
         Some(1) => ui.set_window_maximized(!maximized),
         Some(2) => ui.request_close(),
         _ => {}
+    }
+    if do_format {
+        let formatted = match state.kind {
+            EditorKind::Override => {
+                let text = crate::code_format::format_yaml(&state.editor.text);
+                crate::core::profiles::validate_override_yaml(&text).and_then(|()| {
+                    if state.editor.text.trim().is_empty() {
+                        return Ok(text);
+                    }
+                    let before: serde_json::Value = serde_saphyr::from_str(&state.editor.text)
+                        .map_err(|e| format!("原文解析失败：{e}"))?;
+                    let after: serde_json::Value = serde_saphyr::from_str(&text)
+                        .map_err(|e| format!("格式化结果解析失败：{e}"))?;
+                    if before != after {
+                        return Err("格式化结果与原配置不一致，已取消".into());
+                    }
+                    Ok(text)
+                })
+            }
+            EditorKind::Script => {
+                let text = crate::code_format::format_js(&state.editor.text);
+                crate::core::profiles::validate_script_syntax(&text).map(|()| text)
+            }
+        };
+        match formatted {
+            Ok(text) => {
+                if state.editor.replace_all_text(text) {
+                    state.error = None;
+                    ui.request_repaint();
+                }
+            }
+            Err(e) => state.error = Some(format!("格式化失败：{e}")),
+        }
     }
     if save {
         let content = state.editor.text.clone();

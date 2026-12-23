@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use cpui::{
-    Color, CursorIcon, Font, Key, Place, Rect, Sizing, TextDirection, Theme, Ui,
+    Color, CursorIcon, Font, Key, MotionEffect, Place, Rect, Sizing, TextDirection, Theme, Ui,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,6 +61,61 @@ struct Completion {
     selected: usize,
 }
 
+const WHEEL_GLIDE_TIME: f32 = 0.125;
+const WHEEL_GLIDE_MAX: f32 = 0.5;
+
+#[derive(Clone, Copy)]
+struct WheelGlide {
+    distance: (f32, f32),
+    applied: f32,
+    started: Instant,
+    duration: f32,
+    sampled: Instant,
+}
+
+impl WheelGlide {
+    fn new(delta: (f32, f32), now: Instant) -> WheelGlide {
+        WheelGlide {
+            distance: delta,
+            applied: 0.0,
+            started: now,
+            duration: WHEEL_GLIDE_TIME,
+            sampled: now,
+        }
+    }
+
+    fn rest(&self) -> (f32, f32) {
+        let left = 1.0 - self.applied;
+        (self.distance.0 * left, self.distance.1 * left)
+    }
+
+    fn extend(&mut self, delta: (f32, f32)) -> bool {
+        let left = self.rest();
+        if left.0 * delta.0 + left.1 * delta.1 <= 0.0 {
+            return false;
+        }
+        let ran = self.sampled.saturating_duration_since(self.started);
+        self.distance = (left.0 + delta.0, left.1 + delta.1);
+        self.applied = 0.0;
+        self.started = self.sampled;
+        self.duration = (WHEEL_GLIDE_TIME + ran.as_secs_f32()).min(WHEEL_GLIDE_MAX);
+        true
+    }
+
+    fn step(&mut self, now: Instant) -> ((f32, f32), bool) {
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
+        let progress = (elapsed / self.duration).min(1.0);
+        let applied = 1.0 - (1.0 - progress).powi(3);
+        let fraction = applied - self.applied;
+        self.applied = applied;
+        self.sampled = now;
+        (
+            (self.distance.0 * fraction, self.distance.1 * fraction),
+            progress >= 1.0,
+        )
+    }
+}
+
 pub struct CodeEditor {
     pub text: String,
     lines: Vec<usize>,
@@ -86,6 +141,8 @@ pub struct CodeEditor {
     pub goto_input: String,
     pub goto_focus: bool,
     completion: Option<Completion>,
+    wheel_glide: Option<WheelGlide>,
+    viewport: Rect,
     reveal_caret: bool,
 }
 
@@ -116,6 +173,8 @@ impl CodeEditor {
             goto_input: String::new(),
             goto_focus: false,
             completion: None,
+            wheel_glide: None,
+            viewport: Rect::new(0.0, 0.0, 0.0, 0.0),
             reveal_caret: false,
         };
         editor.reindex();
@@ -601,6 +660,29 @@ impl CodeEditor {
         count
     }
 
+    pub fn replace_all_text(&mut self, text: String) -> bool {
+        if text == self.text {
+            return false;
+        }
+        let (line, col) = self.line_col();
+        self.record(None);
+        self.text = text;
+        self.reindex();
+        let line = (line - 1).min(self.line_count().saturating_sub(1));
+        let (start, end) = self.line_range(line);
+        self.caret = self.text[start..end]
+            .char_indices()
+            .nth(col.saturating_sub(1))
+            .map(|(i, _)| start + i)
+            .unwrap_or(end);
+        self.anchor = None;
+        self.typing_group = None;
+        self.completion = None;
+        self.wheel_glide = None;
+        self.reveal_caret = true;
+        true
+    }
+
     pub fn goto_line(&mut self, line: usize) {
         let line = line.clamp(1, self.line_count());
         self.caret = self.lines[line - 1];
@@ -629,7 +711,19 @@ impl CodeEditor {
             self.completion = None;
             return;
         }
-        let mut set = BTreeSet::new();
+        let keywords: &[&str] = if syntax == Syntax::JavaScript {
+            JS_COMPLETIONS
+        } else {
+            YAML_COMPLETIONS
+        };
+        let mut candidates: Vec<String> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for &word in keywords {
+            if word.starts_with(prefix) && word != prefix && seen.insert(word.to_string()) {
+                candidates.push(word.to_string());
+            }
+        }
+        let mut words = BTreeSet::new();
         let mut word_start = None;
         for (i, ch) in self.text.char_indices() {
             if is_word_char(ch) {
@@ -639,27 +733,25 @@ impl CodeEditor {
             } else if let Some(ws) = word_start.take() {
                 let word = &self.text[ws..i];
                 if word.starts_with(prefix) && word != prefix {
-                    set.insert(word.to_string());
+                    words.insert(word.to_string());
                 }
             }
         }
         if let Some(ws) = word_start {
             let word = &self.text[ws..];
             if word.starts_with(prefix) && word != prefix {
-                set.insert(word.to_string());
+                words.insert(word.to_string());
             }
         }
-        let keywords: &[&str] = if syntax == Syntax::JavaScript {
-            JS_COMPLETIONS
-        } else {
-            YAML_COMPLETIONS
-        };
-        for &word in keywords {
-            if word.starts_with(prefix) && word != prefix {
-                set.insert(word.to_string());
+        for word in words {
+            if candidates.len() >= 8 {
+                break;
+            }
+            if seen.insert(word.clone()) {
+                candidates.push(word);
             }
         }
-        let candidates: Vec<String> = set.into_iter().take(8).collect();
+        candidates.truncate(8);
         self.completion = if candidates.is_empty() {
             None
         } else {
@@ -1081,6 +1173,9 @@ fn highlight_js(line: &str, state: &mut JsState) -> Vec<Span> {
 
 const PAD_X: f32 = 12.0;
 const PAD_Y: f32 = 10.0;
+const POPUP_PAD: f32 = 4.0;
+const POPUP_ROW: f32 = 26.0;
+const POPUP_MARGIN: f32 = 8.0;
 
 struct Metrics {
     font: Font,
@@ -1091,7 +1186,7 @@ struct Metrics {
 
 fn metrics(ui: &Ui<'_>, editor: &CodeEditor) -> Metrics {
     let theme = ui.theme();
-    let font_size = theme.font_size;
+    let font_size = (theme.font_size - 2.5).max(10.5);
     let font = Font::mono(font_size);
     let line_h = (font_size * 1.55).ceil();
     let digits = editor.line_count().max(1).to_string().len();
@@ -1119,14 +1214,17 @@ fn pointer_byte(
     let rel_x = px - rect.x - look.gutter_w - PAD_X + editor.scroll_x;
     let (start, end) = editor.line_range(line);
     let line_text = &editor.text[start..end];
-    let index = if rel_x <= 0.0 {
+    let mut index = if rel_x <= 0.0 {
         0
     } else {
         ui.font_system()
             .index_at(look.font, line_text, TextDirection::Ltr, rel_x)
             .min(line_text.len())
     };
-    start + editor.clamp_boundary(index)
+    while index > 0 && !line_text.is_char_boundary(index) {
+        index -= 1;
+    }
+    start + index
 }
 
 fn completion_popup_rect(
@@ -1152,16 +1250,33 @@ fn completion_popup_rect(
         .iter()
         .map(|candidate| fonts.measure(look.font, candidate))
         .fold(0.0f32, f32::max);
-    let w = (max_w + 28.0).clamp(140.0, 320.0);
-    let h = completion.candidates.len() as f32 * 26.0 + 8.0;
-    let (win_w, win_h) = ui.window_size();
-    let x = x.min(win_w - w - 8.0).max(8.0);
-    let y = if y + h > win_h - 8.0 {
-        (y - look.line_h - h - 4.0).max(8.0)
+    let w = (max_w + 28.0).clamp(200.0, 360.0).min((rect.w - 16.0).max(80.0));
+    let h = completion.candidates.len() as f32 * POPUP_ROW + POPUP_PAD * 2.0;
+    let x = x
+        .min(rect.x + rect.w - w - POPUP_MARGIN)
+        .max(rect.x + POPUP_MARGIN);
+    let y = if y + h > rect.y + rect.h - POPUP_MARGIN {
+        (y - look.line_h - h - 4.0).max(rect.y + POPUP_MARGIN)
     } else {
         y
     };
     Rect::new(x, y, w, h)
+}
+
+fn popup_row_at(popup: Rect, px: f32, py: f32, rows: usize) -> Option<usize> {
+    if px < popup.x || px >= popup.x + popup.w || py < popup.y || py >= popup.y + popup.h {
+        return None;
+    }
+    let row = ((py - popup.y - POPUP_PAD) / POPUP_ROW).floor() as isize;
+    (row >= 0 && (row as usize) < rows).then_some(row as usize)
+}
+
+fn max_scroll_x(ui: &Ui<'_>, editor: &CodeEditor, look: &Metrics, view_w: f32) -> f32 {
+    let fonts = ui.font_system();
+    let widest = (0..editor.line_count())
+        .map(|line| fonts.measure(look.font, editor.line_str(line)))
+        .fold(0.0f32, f32::max);
+    (widest + 12.0 - view_w).max(0.0)
 }
 
 fn brace_info(c: char) -> Option<(char, char, bool)> {
@@ -1254,6 +1369,28 @@ pub fn show(ui: &mut Ui<'_>, editor: &mut CodeEditor, syntax: Syntax, placeholde
     editor.ensure_matches();
     let bracket_pair = matching_bracket(editor);
     let look = metrics(ui, editor);
+    let mut glide_scrolled = false;
+    if editor.wheel_glide.is_some() && editor.viewport.h > 1.0 {
+        if let Some(glide) = &mut editor.wheel_glide {
+            let ((dx, dy), done) = glide.step(Instant::now());
+            if dx != 0.0 || dy != 0.0 {
+                editor.scroll_y = (editor.scroll_y + dy).max(0.0);
+                editor.scroll_x = (editor.scroll_x + dx).max(0.0);
+                glide_scrolled = true;
+            }
+            if done {
+                editor.wheel_glide = None;
+            }
+        }
+        let max_y = (editor.line_count() as f32 * look.line_h + PAD_Y * 2.0
+            - editor.viewport.h)
+            .max(0.0);
+        editor.scroll_y = editor.scroll_y.clamp(0.0, max_y);
+        if glide_scrolled && editor.scroll_x > 0.0 {
+            let view_w = (editor.viewport.w - look.gutter_w - PAD_X * 2.0).max(40.0);
+            editor.scroll_x = editor.scroll_x.min(max_scroll_x(ui, editor, &look, view_w));
+        }
+    }
     let response = ui
         .canvas(Sizing::FILL, Sizing::FILL)
         .keys(&[Key::Tab, Key::PageUp, Key::PageDown, Key::Escape])
@@ -1483,6 +1620,7 @@ pub fn show(ui: &mut Ui<'_>, editor: &mut CodeEditor, syntax: Syntax, placeholde
     if rect.w <= 1.0 || rect.h <= 1.0 {
         return;
     }
+    editor.viewport = rect;
     if !response.focused() && !editor.focused_once {
         ui.focus(&response);
         editor.focused_once = true;
@@ -1503,19 +1641,30 @@ pub fn show(ui: &mut Ui<'_>, editor: &mut CodeEditor, syntax: Syntax, placeholde
     }
     let mut changed = editor.reveal_caret;
     editor.reveal_caret = false;
-    let input = ui.input();
-    let scroll_y = input.scroll;
-    let scroll_x = input.scroll_x;
-    if inside && (scroll_y != 0.0 || scroll_x != 0.0) {
-        editor.scroll_y = (editor.scroll_y + scroll_y).max(0.0);
-        editor.scroll_x = (editor.scroll_x + scroll_x).max(0.0);
-        changed = true;
+    let mut scroll_changed = glide_scrolled;
+    let mut dismiss_completion = false;
+    let mut refresh_completion = false;
+    let mut typed = false;
+    let (pointer_pressed, pointer_down, wheel_y, wheel_x, wheel_notches, shift) = {
+        let input = ui.input();
+        (
+            input.pressed,
+            input.down,
+            input.scroll,
+            input.scroll_x,
+            input.scroll_notches,
+            input.shift,
+        )
+    };
+    if pointer_pressed && !popup_hit {
+        dismiss_completion = true;
+        editor.wheel_glide = None;
     }
-    if inside && input.pressed && !popup_hit
+    if inside && pointer_pressed && !popup_hit
         && let Some((px, py)) = pointer
     {
         let pos = pointer_byte(ui, editor, &look, rect, px, py);
-        if input.shift {
+        if shift {
             if editor.anchor.is_none() {
                 editor.anchor = Some(editor.caret);
             }
@@ -1525,7 +1674,7 @@ pub fn show(ui: &mut Ui<'_>, editor: &mut CodeEditor, syntax: Syntax, placeholde
         editor.caret = pos;
         editor.selecting = true;
         changed = true;
-    } else if editor.selecting && input.down {
+    } else if editor.selecting && pointer_down {
         if inside
             && let Some((px, py)) = pointer
         {
@@ -1535,7 +1684,7 @@ pub fn show(ui: &mut Ui<'_>, editor: &mut CodeEditor, syntax: Syntax, placeholde
             editor.caret = pointer_byte(ui, editor, &look, rect, px, py);
             changed = true;
         }
-    } else if !input.down {
+    } else if !pointer_down {
         editor.selecting = false;
     }
     if response.focused() && ui.input().preedit.is_empty() {
@@ -1546,7 +1695,8 @@ pub fn show(ui: &mut Ui<'_>, editor: &mut CodeEditor, syntax: Syntax, placeholde
         let mut completion_down = false;
         let mut completion_enter = false;
         let mut completion_tab = false;
-        if editor.completion.is_some() {
+        let completion_open = editor.completion.is_some();
+        if completion_open {
             let len = editor
                 .completion
                 .as_ref()
@@ -1580,6 +1730,7 @@ pub fn show(ui: &mut Ui<'_>, editor: &mut CodeEditor, syntax: Syntax, placeholde
             editor.anchor = Some(0);
             editor.caret = editor.text.len();
             changed = true;
+            dismiss_completion = true;
         }
         if pressed(Key::Copy) {
             let text = editor.selected_text();
@@ -1592,84 +1743,113 @@ pub fn show(ui: &mut Ui<'_>, editor: &mut CodeEditor, syntax: Syntax, placeholde
             if !text.is_empty() {
                 copy = Some(text);
                 changed |= editor.delete_selection();
+                dismiss_completion = true;
             }
         }
         if pressed(Key::Undo) {
             changed |= editor.undo();
+            dismiss_completion = true;
         }
         if pressed(Key::Redo) {
             changed |= editor.redo();
+            dismiss_completion = true;
         }
-        if pressed(Key::Backspace) {
-            changed |= editor.backspace();
+        if pressed(Key::Backspace) && editor.backspace() {
+            changed = true;
+            refresh_completion |= completion_open;
         }
-        if pressed(Key::Delete) {
-            changed |= editor.delete();
+        if pressed(Key::Delete) && editor.delete() {
+            changed = true;
+            refresh_completion |= completion_open;
         }
         if pressed(Key::Enter) && !completion_enter {
             changed |= editor.enter();
+            dismiss_completion = true;
         }
         if pressed(Key::Tab) && !completion_tab {
             changed |= editor.insert("  ");
+            dismiss_completion = true;
         }
         if pressed(Key::Left) {
             editor.move_horizontal(false, shift);
             changed = true;
+            dismiss_completion = true;
         }
         if pressed(Key::Right) {
             editor.move_horizontal(true, shift);
             changed = true;
+            dismiss_completion = true;
         }
         if pressed(Key::WordLeft) {
             editor.move_word(false, shift);
             changed = true;
+            dismiss_completion = true;
         }
         if pressed(Key::WordRight) {
             editor.move_word(true, shift);
             changed = true;
+            dismiss_completion = true;
         }
         if pressed(Key::Up) && !completion_up {
             editor.move_vertical(false, shift);
             changed = true;
+            dismiss_completion = true;
         }
         if pressed(Key::Down) && !completion_down {
             editor.move_vertical(true, shift);
             changed = true;
+            dismiss_completion = true;
         }
         if pressed(Key::Home) {
             editor.move_home(shift);
             changed = true;
+            dismiss_completion = true;
         }
         if pressed(Key::End) {
             editor.move_end(shift);
             changed = true;
+            dismiss_completion = true;
         }
         let page = ((rect.h / look.line_h).floor() as isize).max(1);
         if pressed(Key::PageUp) {
             editor.move_lines(-page, shift);
             changed = true;
+            dismiss_completion = true;
         }
         if pressed(Key::PageDown) {
             editor.move_lines(page, shift);
             changed = true;
+            dismiss_completion = true;
         }
         if let Some(text) = copy {
             ui.copy_text(text);
         }
     }
     if let Some(ime) = ui.ime_on(&response) {
+        let pasted = ime.pasted();
         let text = ime.text().replace("\r\n", "\n").replace('\r', "\n");
         if !text.is_empty() {
             let text = text.replace('\t', "  ");
             changed |= editor.insert_typed(&text);
+            if pasted {
+                dismiss_completion = true;
+            } else {
+                typed = true;
+            }
         }
     }
-    if response.focused() {
-        editor.update_completion(syntax);
-    } else {
+    if !response.focused() || editor.selection_range().is_some() {
         editor.completion = None;
+    } else if dismiss_completion {
+        editor.completion = None;
+    } else if typed || refresh_completion {
+        editor.update_completion(syntax);
     }
+    let max_scroll_y =
+        (editor.line_count() as f32 * look.line_h + PAD_Y * 2.0 - rect.h).max(0.0);
+    let view_w = (rect.w - look.gutter_w - PAD_X * 2.0).max(40.0);
     if changed {
+        editor.wheel_glide = None;
         let (line, _) = editor.line_col();
         let caret_line = line.saturating_sub(1);
         let line_top = caret_line as f32 * look.line_h;
@@ -1684,16 +1864,42 @@ pub fn show(ui: &mut Ui<'_>, editor: &mut CodeEditor, syntax: Syntax, placeholde
         let caret_x = ui
             .font_system()
             .measure(look.font, &editor.text[line_start..editor.caret.min(editor.text.len())]);
-        let view_w = (rect.w - look.gutter_w - PAD_X * 2.0).max(40.0);
         if caret_x < editor.scroll_x {
             editor.scroll_x = caret_x;
         } else if caret_x + 12.0 > editor.scroll_x + view_w {
             editor.scroll_x = caret_x + 12.0 - view_w;
         }
         editor.scroll_x = editor.scroll_x.max(0.0);
-        let max_scroll_y =
-            (editor.line_count() as f32 * look.line_h + PAD_Y * 2.0 - rect.h).max(0.0);
-        editor.scroll_y = editor.scroll_y.min(max_scroll_y);
+        if editor.scroll_x > 0.0 {
+            editor.scroll_x = editor.scroll_x.min(max_scroll_x(ui, editor, &look, view_w));
+        }
+    }
+    if inside && (wheel_y != 0.0 || wheel_x != 0.0) {
+        editor.completion = None;
+        let motion = ui.theme().motion_enabled(MotionEffect::Scroll);
+        let now = Instant::now();
+        if wheel_notches && motion {
+            let mut continued = false;
+            if let Some(glide) = &mut editor.wheel_glide {
+                continued = glide.extend((wheel_x, wheel_y));
+            }
+            if !continued {
+                editor.wheel_glide = Some(WheelGlide::new((wheel_x, wheel_y), now));
+            }
+        } else {
+            editor.wheel_glide = None;
+            editor.scroll_y = (editor.scroll_y + wheel_y).max(0.0);
+            editor.scroll_x = (editor.scroll_x + wheel_x).max(0.0);
+            scroll_changed = true;
+        }
+    }
+    if changed || scroll_changed {
+        editor.scroll_y = editor.scroll_y.clamp(0.0, max_scroll_y);
+        if scroll_changed && editor.scroll_x > 0.0 {
+            editor.scroll_x = editor.scroll_x.min(max_scroll_x(ui, editor, &look, view_w));
+        }
+    }
+    if changed || scroll_changed || editor.wheel_glide.is_some() {
         ui.request_repaint();
     }
     if response.focused()
@@ -1701,29 +1907,60 @@ pub fn show(ui: &mut Ui<'_>, editor: &mut CodeEditor, syntax: Syntax, placeholde
     {
         let popup = completion_popup_rect(ui, &look, editor, rect, &completion);
         let t = ui.theme();
+        let hovered =
+            pointer.and_then(|(x, y)| popup_row_at(popup, x, y, completion.candidates.len()));
         let mut picked = None;
         ui.overlay(Place::At(popup.x, popup.y))
             .w(popup.w)
-            .p(4.0)
-            .gap(2.0)
             .bg_surface()
             .rounded(t.radius_lg)
             .shadow_md()
             .children(|ui| {
-                for (i, candidate) in completion.candidates.iter().enumerate() {
-                    let button = if i == completion.selected {
-                        ui.button(candidate).primary()
+                let resp = ui.canvas(popup.w, popup.h).track_pointer().paint(|p| {
+                    let th = *p.theme();
+                    let ink = if th.is_dark() {
+                        Color::hex(0xffffff)
                     } else {
-                        ui.button(candidate).ghost()
+                        Color::hex(0x000000)
                     };
-                    if button.small().w_fill().clicked() {
-                        picked = Some(i);
+                    let hover_fill = ink.alpha(if th.is_dark() { 0.07 } else { 0.055 });
+                    let selected_fill = th.accent.alpha(if th.is_dark() { 0.32 } else { 0.16 });
+                    let font = Font::mono(look.font_size);
+                    for (i, candidate) in completion.candidates.iter().enumerate() {
+                        let row_y = POPUP_PAD + i as f32 * POPUP_ROW;
+                        let row = Rect::new(
+                            POPUP_PAD,
+                            row_y,
+                            (popup.w - POPUP_PAD * 2.0).max(0.0),
+                            POPUP_ROW,
+                        );
+                        if i == completion.selected {
+                            p.rounded(row, th.radius_sm, selected_fill);
+                        } else if hovered == Some(i) {
+                            p.rounded(row, th.radius_sm, hover_fill);
+                        }
+                        p.text(
+                            font,
+                            (
+                                row.x + 8.0,
+                                row_y + (POPUP_ROW - look.font_size * 1.3) * 0.5,
+                            ),
+                            candidate,
+                            th.foreground,
+                        );
                     }
+                });
+                if resp.clicked()
+                    && let Some((x, y)) = ui.pointer()
+                    && let Some(row) = popup_row_at(popup, x, y, completion.candidates.len())
+                {
+                    picked = Some(row);
                 }
             });
         if let Some(index) = picked
             && editor.apply_completion(index)
         {
+            editor.reveal_caret = true;
             ui.focus(&response);
             ui.request_repaint();
         }
@@ -1807,5 +2044,100 @@ mod tests {
         editor.update_completion(Syntax::JavaScript);
         let completion = editor.completion.as_ref().unwrap();
         assert!(completion.candidates.contains(&"config".to_string()));
+    }
+
+    #[test]
+    fn prefers_keywords_in_completion_order() {
+        let mut editor = CodeEditor::new("const trim = true;\ntr".into());
+        editor.caret = editor.text.len();
+        editor.update_completion(Syntax::JavaScript);
+        let completion = editor.completion.as_ref().unwrap();
+        assert_eq!(completion.candidates[0], "true");
+        assert!(completion.candidates.contains(&"trim".to_string()));
+    }
+
+    #[test]
+    fn replaces_all_text_with_undo() {
+        let mut editor = CodeEditor::new("abc\ndef".into());
+        editor.caret = 4;
+        assert!(editor.replace_all_text("x\ny\n".into()));
+        assert_eq!(editor.text, "x\ny\n");
+        assert!(editor.undo());
+        assert_eq!(editor.text, "abc\ndef");
+        assert_eq!(editor.caret, 4);
+    }
+
+    #[test]
+    fn editing_multibyte_rule_lines_keeps_char_boundaries() {
+        let mut editor = CodeEditor::new(
+            "const proxyRuleConfig = [\n  { name: \"🛑 广告拦截\" },\n];\n".into(),
+        );
+        let insert = "// 放在 proxyRuleConfig 下面即可\nconst customRules = [\n  \"DOMAIN,xxx.com,🚀 节点选择\",\n];\n";
+        let pos = editor.text.find("];").unwrap() + 3;
+        editor.caret = pos;
+        assert!(editor.insert(insert));
+        assert!(editor.text.is_char_boundary(editor.caret));
+        editor.ensure_highlights(Syntax::JavaScript);
+        let _ = matching_bracket(&editor);
+        let _ = editor.line_col();
+        for line in 0..editor.line_count() {
+            let (start, end) = editor.line_range(line);
+            let text = &editor.text[start..end];
+            for (i, _) in text.char_indices() {
+                assert!(editor.text.is_char_boundary(start + i));
+            }
+        }
+    }
+
+    #[test]
+    fn pointer_positions_stay_on_char_boundaries() {
+        struct Probe {
+            editor: CodeEditor,
+        }
+        impl cpui::App for Probe {
+            fn ui(&mut self, ui: &mut Ui<'_>) {
+                let look = metrics(ui, &self.editor);
+                let rect = Rect::new(0.0, 0.0, 900.0, 600.0);
+                for line in 0..self.editor.line_count() {
+                    let (start, end) = self.editor.line_range(line);
+                    let width = ui
+                        .font_system()
+                        .measure(look.font, &self.editor.text[start..end]);
+                    let y = rect.y + PAD_Y + line as f32 * look.line_h + look.line_h * 0.5;
+                    let mut x = rect.x + look.gutter_w + PAD_X - 20.0;
+                    while x <= rect.x + look.gutter_w + PAD_X + width + 20.0 {
+                        let pos = pointer_byte(ui, &self.editor, &look, rect, x, y);
+                        assert!(self.editor.text.is_char_boundary(pos), "x={x} pos={pos}");
+                        x += 1.0;
+                    }
+                }
+            }
+        }
+        let text = "🛑🛑🛑🛑🛑🛑🛑🛑🛑🛑🛑🛑\n  \"节点选择🚀\",\n";
+        let Ok(mut target) = cpui::Offscreen::new(400.0, 200.0, 1.0) else {
+            return;
+        };
+        let mut ctx = cpui::Context::new(Theme::light());
+        let mut app = Probe {
+            editor: CodeEditor::new(text.into()),
+        };
+        ctx.frame(&mut target, &mut app);
+    }
+
+    #[test]
+    fn wheel_glide_eases_and_extends_same_direction() {
+        let start = Instant::now();
+        let mut glide = WheelGlide::new((0.0, 120.0), start);
+        let ((_, dy), done) = glide.step(start);
+        assert_eq!(dy, 0.0);
+        assert!(!done);
+        let ((_, first), done) = glide.step(start + Duration::from_millis(62));
+        assert!(first > 0.0 && first < 120.0);
+        assert!(!done);
+        assert!(glide.extend((0.0, 60.0)));
+        assert!(!glide.extend((0.0, -30.0)));
+        let ((_, rest), done) = glide.step(start + Duration::from_secs(1));
+        assert!(done);
+        assert!((first + rest - 180.0).abs() < 0.01);
     }
 }

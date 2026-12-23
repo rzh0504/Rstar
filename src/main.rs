@@ -2,6 +2,7 @@
 
 mod app;
 mod code_editor;
+mod code_format;
 mod core;
 mod icon;
 mod instance;
