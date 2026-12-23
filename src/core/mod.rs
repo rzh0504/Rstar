@@ -2248,7 +2248,10 @@ fn testable_nodes(group: &ProxyGroup) -> Vec<String> {
     group
         .nodes
         .iter()
-        .filter(|node| node.proto != "分组" && !BUILTIN_PROXIES.contains(&node.name.as_str()))
+        .filter(|node| {
+            node.proto != "分组"
+                && (!BUILTIN_PROXIES.contains(&node.name.as_str()) || node.name == "DIRECT")
+        })
         .map(|node| node.name.clone())
         .collect()
 }
