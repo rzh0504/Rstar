@@ -64,14 +64,6 @@ fn cycle_sort(sort: ProxySort) -> ProxySort {
     }
 }
 
-fn sort_icon(sort: ProxySort) -> IconName {
-    match sort {
-        ProxySort::Default => IconName::Sort,
-        ProxySort::Delay => IconName::Timer,
-        ProxySort::Name => IconName::Font,
-    }
-}
-
 fn sort_tooltip(sort: ProxySort) -> &'static str {
     match sort {
         ProxySort::Default => "排序：默认顺序（点击切换）",
@@ -117,33 +109,36 @@ fn group_header(
         .row()
         .w_fill()
         .items_center()
-        .gap(10.0)
+        .gap(12.0)
         .children_with_response(|ui| {
+            let icon_size = 40.0;
+            if let Some(bitmap) = params.icon {
+                ui.image(bitmap).size(icon_size, icon_size);
+            } else {
+                let plate = Style::row()
+                    .w(icon_size)
+                    .h(icon_size)
+                    .items_center()
+                    .justify_center();
+                ui.container(plate).children(|ui| {
+                    ui.icon(group_icon(group.kind))
+                        .size(22.0)
+                        .text_color(params.accent);
+                });
+            }
             ui.column().w_fill().gap(5.0).children(|ui| {
-                ui.row().w_fill().items_center().gap(6.0).children(|ui| {
-                    if let Some(bitmap) = params.icon {
-                        ui.image(bitmap).size(16.0, 16.0);
-                    } else {
-                        ui.icon(group_icon(group.kind))
-                            .size(16.0)
-                            .text_color(params.accent);
-                    }
-                    ui.text(&group.name).font_semibold().text_size(15.0).truncate();
-                });
-                ui.row().w_fill().items_center().gap(6.0).children(|ui| {
-                    ui.badge(group.kind.label());
-                    if let Some(name) = current {
-                        ui.text(name).text_sm().muted().truncate();
-                    }
-                });
+                ui.text(&group.name).font_semibold().text_size(15.0).truncate();
+                if let Some(name) = current {
+                    ui.text(name).text_sm().muted().truncate();
+                }
             });
             ui.row().items_center().gap(6.0).children(|ui| {
+                ui.badge(group.kind.label());
                 if ui
                     .button("")
-                    .icon(IconName::Locate)
+                    .icon(IconName::MapPin)
                     .icon_only()
                     .ghost()
-                    .small()
                     .disabled(current.is_none())
                     .tooltip("定位当前节点")
                     .clicked()
@@ -152,10 +147,9 @@ fn group_header(
                 }
                 if ui
                     .button("")
-                    .icon(IconName::Refresh)
+                    .icon(IconName::Zap)
                     .icon_only()
                     .ghost()
-                    .small()
                     .tooltip("测速")
                     .loading(params.testing)
                     .clicked()
@@ -164,10 +158,9 @@ fn group_header(
                 }
                 if ui
                     .button("")
-                    .icon(sort_icon(params.sort))
+                    .icon(IconName::Sort)
                     .icon_only()
                     .ghost()
-                    .small()
                     .tooltip(sort_tooltip(params.sort))
                     .clicked()
                 {
@@ -183,7 +176,6 @@ fn group_header(
                     .icon(hide_icon)
                     .icon_only()
                     .ghost()
-                    .small()
                     .tooltip(if params.hide_failed {
                         "显示失效节点"
                     } else {
@@ -204,7 +196,6 @@ fn group_header(
                     .icon(chevron)
                     .icon_only()
                     .ghost()
-                    .small()
                     .tooltip(if params.open {
                         "折叠分组"
                     } else {
