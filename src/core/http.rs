@@ -82,6 +82,10 @@ impl Api {
         self.get("/rules")
     }
 
+    pub fn get_providers_rules(&self) -> Result<Value, String> {
+        self.get("/providers/rules")
+    }
+
     pub fn patch_configs(&self, body: &str) -> Result<(), String> {
         self.send("PATCH", "/configs", Some(body))
     }

@@ -225,6 +225,15 @@ pub struct RuleEntry {
     pub target: String,
 }
 
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RuleProvider {
+    pub name: String,
+    pub behavior: String,
+    pub vehicle_type: String,
+    pub rule_count: u32,
+    pub updated_secs: u64,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LogLevel {
     Debug,

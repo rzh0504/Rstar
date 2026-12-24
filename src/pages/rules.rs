@@ -1,6 +1,7 @@
-use cpui::{Align, IconName, SortDirection, TableColumn, Ui};
+use cpui::{IconName, SortDirection, TableColumn, Ui};
 
 use crate::app::Rstar;
+use crate::model::fmt_ago;
 use crate::widgets;
 
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
@@ -75,13 +76,14 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         }
 
         let columns = [
-            TableColumn::new("#").w(58.0).align(Align::End),
+            TableColumn::new("#").w(48.0),
             TableColumn::new("类型").w(150.0).sortable(),
             TableColumn::new("内容").w_fill(),
             TableColumn::new("目标").w(140.0).sortable(),
         ];
 
         let t = ui.theme();
+        let providers = &app.core.rule_providers;
         let mut selected = app.rule_ui.selected;
         let shown = std::mem::take(&mut app.rule_ui.shown);
         let response = ui
@@ -95,7 +97,22 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 let rule = &app.core.rules[idx];
                 row.text(format!("#{}", idx + 1)).text_sm().mono().muted();
                 row.text(&rule.kind).text_sm().mono();
-                row.text(&rule.payload).text_sm().mono();
+                row.cell(|ui| {
+                    ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                        ui.text(&rule.payload).text_sm().mono().truncate();
+                        if rule.kind == "RULE-SET"
+                            && let Some(provider) =
+                                providers.iter().find(|p| p.name == rule.payload)
+                        {
+                            let updated = if provider.updated_secs == 0 {
+                                "从未更新".to_string()
+                            } else {
+                                format!("更新于 {}", fmt_ago(provider.updated_secs))
+                            };
+                            ui.text(updated).text_sm().muted();
+                        }
+                    });
+                });
                 row.cell(|ui| {
                     let color = match rule.target.as_str() {
                         "REJECT" => t.danger,

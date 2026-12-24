@@ -159,6 +159,7 @@ enum Event {
         nodes: u32,
     },
     Rules(Vec<RuleEntry>),
+    RuleProviders(Vec<RuleProvider>),
     Connections {
         items: Vec<Connection>,
         memory_bytes: u64,
@@ -200,6 +201,7 @@ pub struct Core {
     pub connections: Vec<Connection>,
     pub closed_connections: VecDeque<ClosedConnection>,
     pub rules: Vec<RuleEntry>,
+    pub rule_providers: Vec<RuleProvider>,
     pub rules_version: u64,
     pub logs: VecDeque<LogLine>,
     logfile: Option<LogFile>,
@@ -250,6 +252,7 @@ impl Core {
             connections: Vec::new(),
             closed_connections: VecDeque::new(),
             rules: Vec::new(),
+            rule_providers: Vec::new(),
             rules_version: 0,
             logs: VecDeque::new(),
             logfile: None,
@@ -552,6 +555,9 @@ impl Core {
                         self.rules = rules;
                         self.rules_version = self.rules_version.wrapping_add(1);
                     }
+                }
+                Event::RuleProviders(providers) => {
+                    self.rule_providers = providers;
                 }
                 Event::Connections {
                     items,
@@ -2027,8 +2033,18 @@ fn refresh_proxies_with(shared: &Shared, report: bool) {
 fn refresh_rules(shared: &Shared) {
     match shared.api.get_rules() {
         Ok(value) => shared.emit(Event::Rules(parse_rules(&value))),
+        Err(e) => {
+            shared.emit(Event::Toast {
+                message: format!("读取规则失败：{e}"),
+                kind: NoticeKind::Error,
+            });
+            return;
+        }
+    }
+    match shared.api.get_providers_rules() {
+        Ok(value) => shared.emit(Event::RuleProviders(parse_rule_providers(&value))),
         Err(e) => shared.emit(Event::Toast {
-            message: format!("读取规则失败：{e}"),
+            message: format!("读取规则组失败：{e}"),
             kind: NoticeKind::Error,
         }),
     }
@@ -2171,6 +2187,36 @@ fn parse_rules(value: &Value) -> Vec<RuleEntry> {
         });
     }
     out
+}
+
+fn parse_rule_providers(value: &Value) -> Vec<RuleProvider> {
+    let Some(map) = value.get("providers").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    map.iter()
+        .map(|(name, item)| RuleProvider {
+            name: name.clone(),
+            behavior: item
+                .get("behavior")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            vehicle_type: item
+                .get("vehicleType")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            rule_count: item
+                .get("ruleCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            updated_secs: item
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .and_then(parse_rfc3339_secs)
+                .unwrap_or(0),
+        })
+        .collect()
 }
 
 fn rule_kind_label(api: &str) -> String {
@@ -2715,6 +2761,22 @@ mod tests {
         assert_eq!(core.closed_connections.len(), MAX_CLOSED_CONNECTIONS);
         assert_eq!(core.closed_connections[0].conn.id, "5");
         assert_eq!(core.closed_connections[0].duration(), 10);
+    }
+
+    #[test]
+    fn parses_rule_providers() {
+        let value: Value = serde_json::from_str(
+            r#"{"providers":{"test":{"behavior":"Classical","format":"YamlRule","name":"test","ruleCount":2,"type":"Rule","vehicleType":"File","updatedAt":"2026-12-24T15:59:47.309Z"}}}"#,
+        )
+        .unwrap();
+        let providers = parse_rule_providers(&value);
+        assert_eq!(providers.len(), 1);
+        let p = &providers[0];
+        assert_eq!(p.name, "test");
+        assert_eq!(p.behavior, "Classical");
+        assert_eq!(p.vehicle_type, "File");
+        assert_eq!(p.rule_count, 2);
+        assert_eq!(p.updated_secs, parse_rfc3339_secs("2026-12-24T15:59:47Z").unwrap());
     }
 
     #[test]
