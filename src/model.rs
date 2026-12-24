@@ -84,6 +84,7 @@ pub fn proto_label(api_type: &str) -> String {
         "Pass" => "PASS".into(),
         "PassRule" => "PASS-RULE".into(),
         "WireGuard" => "WG".into(),
+        "Tailscale" => "TS".into(),
         "Vless" => "Vless".into(),
         "Vmess" => "Vmess".into(),
         other => other.into(),

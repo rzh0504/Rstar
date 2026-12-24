@@ -215,6 +215,7 @@ pub struct Settings {
     pub start_minimized: bool,
     pub close_to_tray: bool,
     pub global_hotkey: bool,
+    pub tailscale: crate::core::profiles::TailscaleConfig,
 }
 
 impl Default for Settings {
@@ -233,6 +234,7 @@ impl Default for Settings {
             start_minimized: false,
             close_to_tray: true,
             global_hotkey: false,
+            tailscale: crate::core::profiles::TailscaleConfig::default(),
         }
     }
 }
@@ -502,7 +504,17 @@ impl Rstar {
             memory_limit_mb: self.settings.memory_limit,
             unified_delay: self.settings.unified_delay,
             tun: self.core.status.tun,
+            tailscale: self.settings.tailscale.clone(),
         }
+    }
+
+    pub fn apply_tailscale_settings(&mut self) {
+        let url = self.settings.tailscale.control_url.trim();
+        if !url.is_empty() && !(url.starts_with("http://") || url.starts_with("https://")) {
+            self.notify_error("Tailscale 控制服务器需以 http:// 或 https:// 开头");
+            return;
+        }
+        self.core.set_tailscale(self.settings.tailscale.clone());
     }
 
     /// Starts the Concord sidecar using the saved preferences.

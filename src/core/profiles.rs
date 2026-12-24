@@ -57,6 +57,21 @@ impl Paths {
     }
 }
 
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct TailscaleConfig {
+    pub enabled: bool,
+    pub auth_key: String,
+    pub hostname: String,
+    pub control_url: String,
+    pub accept_routes: bool,
+    pub exit_node: String,
+    pub exit_node_allow_lan_access: bool,
+    pub ephemeral: bool,
+    pub dialer_proxy: String,
+    pub inbound_tcp: String,
+    pub inbound_udp: String,
+}
+
 /// Settings injected into the profile YAML each time the core config is written.
 #[derive(Clone)]
 pub struct RuntimeConfig {
@@ -69,6 +84,7 @@ pub struct RuntimeConfig {
     pub secret: String,
     pub active_id: u64,
     pub tun: bool,
+    pub tailscale: TailscaleConfig,
 }
 
 pub fn ensure_loaded(paths: &Paths) -> Vec<Profile> {
@@ -234,6 +250,7 @@ pub fn build_core_config(profile_yaml: &str, cfg: &RuntimeConfig) -> String {
             },
         ),
         ("tun", tun),
+        ("mesh", managed_mesh_block(&cfg.tailscale)),
     ];
     inject_managed(profile_yaml, &managed)
 }
@@ -284,6 +301,79 @@ fn managed_tun_block(yaml: &str, enabled: bool) -> String {
     }
     let mut out = vec![format!("{}enable: {enabled}", " ".repeat(indent))];
     out.extend(body);
+    out.join("\n")
+}
+
+fn yaml_scalar(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\""))
+}
+
+/// Parses a comma- or whitespace-separated list of TCP/UDP ports.
+pub fn parse_port_list(text: &str) -> Vec<u16> {
+    let mut out = Vec::new();
+    for part in text.split(|c: char| c == ',' || c.is_whitespace()) {
+        let Ok(port) = part.trim().parse::<u16>() else {
+            continue;
+        };
+        if port != 0 && !out.contains(&port) {
+            out.push(port);
+        }
+    }
+    out
+}
+
+fn managed_mesh_block(ts: &TailscaleConfig) -> String {
+    let mut out = vec!["  tailscale:".to_string()];
+    if !ts.enabled {
+        out.push("    enable: false".into());
+        return out.join("\n");
+    }
+    out.push("    enable: true".into());
+    for (key, value) in [
+        ("auth-key", &ts.auth_key),
+        ("hostname", &ts.hostname),
+        ("control-url", &ts.control_url),
+    ] {
+        let value = value.trim();
+        if !value.is_empty() {
+            out.push(format!("    {key}: {}", yaml_scalar(value)));
+        }
+    }
+    if ts.accept_routes {
+        out.push("    accept-routes: true".into());
+    }
+    let exit_node = ts.exit_node.trim();
+    if !exit_node.is_empty() {
+        out.push(format!("    exit-node: {}", yaml_scalar(exit_node)));
+    }
+    if ts.exit_node_allow_lan_access {
+        out.push("    exit-node-allow-lan-access: true".into());
+    }
+    if ts.ephemeral {
+        out.push("    ephemeral: true".into());
+    }
+    let dialer = ts.dialer_proxy.trim();
+    if !dialer.is_empty() {
+        out.push(format!("    dialer-proxy: {}", yaml_scalar(dialer)));
+    }
+    let tcp = parse_port_list(&ts.inbound_tcp);
+    let udp = parse_port_list(&ts.inbound_udp);
+    if !tcp.is_empty() || !udp.is_empty() {
+        out.push("    inbound:".into());
+        let list = |ports: &[u16]| {
+            ports
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        if !tcp.is_empty() {
+            out.push(format!("      tcp: [{}]", list(&tcp)));
+        }
+        if !udp.is_empty() {
+            out.push(format!("      udp: [{}]", list(&udp)));
+        }
+    }
     out.join("\n")
 }
 
@@ -857,6 +947,7 @@ mod tests {
             secret: "s3cret".into(),
             active_id: 1,
             tun: false,
+            tailscale: TailscaleConfig::default(),
         };
         let out = build_core_config(yaml, &cfg);
         assert!(out.starts_with("mixed-port: 7890\n"));
@@ -887,6 +978,7 @@ mod tests {
             secret: "s3cret".into(),
             active_id: 1,
             tun: false,
+            tailscale: TailscaleConfig::default(),
         };
         let out = build_core_config(yaml, &cfg);
         assert!(out.contains("tun:\n  enable: false\n  stack: gvisor\n  auto-route: true\n"));
@@ -894,8 +986,55 @@ mod tests {
     }
 
     #[test]
-    fn keeps_document_start_before_managed_keys() {
-        let yaml = "---\nproxies:\n  - name: a\n    type: ss\n";
+    fn injects_tailscale_mesh_block() {
+        let yaml = "mesh:\n  tailscale:\n    enable: false\nproxies:\n  - name: a\n    type: ss\n";
+        let mut cfg = RuntimeConfig {
+            mixed_port: 7890,
+            allow_lan: false,
+            watchdog: true,
+            memory_limit_mb: 48,
+            unified_delay: true,
+            controller_port: 19090,
+            secret: "s".into(),
+            active_id: 1,
+            tun: false,
+            tailscale: TailscaleConfig::default(),
+        };
+        let disabled = build_core_config(yaml, &cfg);
+        assert!(disabled.contains("mesh:\n  tailscale:\n    enable: false\nproxies:\n"));
+
+        cfg.tailscale = TailscaleConfig {
+            enabled: true,
+            auth_key: "tskey-auth-abc".into(),
+            hostname: "rstar-laptop".into(),
+            control_url: "https://control.example.com".into(),
+            accept_routes: true,
+            exit_node: "100.64.0.1".into(),
+            exit_node_allow_lan_access: true,
+            ephemeral: true,
+            dialer_proxy: "节点 选择".into(),
+            inbound_tcp: "7890, 7890 8080".into(),
+            inbound_udp: "7891".into(),
+        };
+        let enabled = build_core_config(yaml, &cfg);
+        let value: Value = serde_saphyr::from_str(&enabled).unwrap();
+        let ts = &value["mesh"]["tailscale"];
+        assert_eq!(ts["enable"], true);
+        assert_eq!(ts["auth-key"], "tskey-auth-abc");
+        assert_eq!(ts["hostname"], "rstar-laptop");
+        assert_eq!(ts["control-url"], "https://control.example.com");
+        assert_eq!(ts["accept-routes"], true);
+        assert_eq!(ts["exit-node"], "100.64.0.1");
+        assert_eq!(ts["exit-node-allow-lan-access"], true);
+        assert_eq!(ts["ephemeral"], true);
+        assert_eq!(ts["dialer-proxy"], "节点 选择");
+        assert_eq!(ts["inbound"]["tcp"], json!([7890, 8080]));
+        assert_eq!(ts["inbound"]["udp"], json!([7891]));
+        assert_eq!(parse_port_list("80, 443 abc 80 0 65536"), [80, 443]);
+    }
+
+    #[test]
+    fn keeps_document_start_before_managed_keys() {        let yaml = "---\nproxies:\n  - name: a\n    type: ss\n";
         let out = inject_managed(yaml, &[("mixed-port", "7890".into())]);
         assert!(out.starts_with("---\nmixed-port: 7890\nproxies:\n"));
     }

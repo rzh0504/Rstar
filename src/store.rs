@@ -80,6 +80,18 @@ pub fn fingerprint(app: &Rstar) -> u64 {
     s.start_minimized.hash(&mut hasher);
     s.close_to_tray.hash(&mut hasher);
     s.global_hotkey.hash(&mut hasher);
+    let ts = &s.tailscale;
+    ts.enabled.hash(&mut hasher);
+    ts.auth_key.trim().hash(&mut hasher);
+    ts.hostname.trim().hash(&mut hasher);
+    ts.control_url.trim().hash(&mut hasher);
+    ts.accept_routes.hash(&mut hasher);
+    ts.exit_node.trim().hash(&mut hasher);
+    ts.exit_node_allow_lan_access.hash(&mut hasher);
+    ts.ephemeral.hash(&mut hasher);
+    ts.dialer_proxy.trim().hash(&mut hasher);
+    ts.inbound_tcp.trim().hash(&mut hasher);
+    ts.inbound_udp.trim().hash(&mut hasher);
     hasher.finish()
 }
 
@@ -122,7 +134,18 @@ pub fn serialize(app: &Rstar) -> String {
          autostart={}\n\
          start_minimized={}\n\
          close_to_tray={}\n\
-         global_hotkey={}\n",
+         global_hotkey={}\n\
+         tailscale={}\n\
+         tailscale_auth_key={}\n\
+         tailscale_hostname={}\n\
+         tailscale_control_url={}\n\
+         tailscale_accept_routes={}\n\
+         tailscale_exit_node={}\n\
+         tailscale_exit_node_allow_lan_access={}\n\
+         tailscale_ephemeral={}\n\
+         tailscale_dialer_proxy={}\n\
+         tailscale_inbound_tcp={}\n\
+         tailscale_inbound_udp={}\n",
         s.ui_font.trim(),
         s.ui_font_size,
         core.mixed_port,
@@ -138,7 +161,18 @@ pub fn serialize(app: &Rstar) -> String {
         s.autostart,
         s.start_minimized,
         s.close_to_tray,
-        s.global_hotkey
+        s.global_hotkey,
+        s.tailscale.enabled,
+        s.tailscale.auth_key.trim(),
+        s.tailscale.hostname.trim(),
+        s.tailscale.control_url.trim(),
+        s.tailscale.accept_routes,
+        s.tailscale.exit_node.trim(),
+        s.tailscale.exit_node_allow_lan_access,
+        s.tailscale.ephemeral,
+        s.tailscale.dialer_proxy.trim(),
+        s.tailscale.inbound_tcp.trim(),
+        s.tailscale.inbound_udp.trim()
     )
 }
 
@@ -257,6 +291,47 @@ pub fn apply(app: &mut Rstar, text: &str) {
                     app.settings.global_hotkey = v;
                 }
             }
+            "tailscale" => {
+                if let Some(v) = parse_bool(value) {
+                    app.settings.tailscale.enabled = v;
+                }
+            }
+            "tailscale_auth_key" => {
+                app.settings.tailscale.auth_key = value.to_string();
+            }
+            "tailscale_hostname" => {
+                app.settings.tailscale.hostname = value.to_string();
+            }
+            "tailscale_control_url" => {
+                app.settings.tailscale.control_url = value.to_string();
+            }
+            "tailscale_accept_routes" => {
+                if let Some(v) = parse_bool(value) {
+                    app.settings.tailscale.accept_routes = v;
+                }
+            }
+            "tailscale_exit_node" => {
+                app.settings.tailscale.exit_node = value.to_string();
+            }
+            "tailscale_exit_node_allow_lan_access" => {
+                if let Some(v) = parse_bool(value) {
+                    app.settings.tailscale.exit_node_allow_lan_access = v;
+                }
+            }
+            "tailscale_ephemeral" => {
+                if let Some(v) = parse_bool(value) {
+                    app.settings.tailscale.ephemeral = v;
+                }
+            }
+            "tailscale_dialer_proxy" => {
+                app.settings.tailscale.dialer_proxy = value.to_string();
+            }
+            "tailscale_inbound_tcp" => {
+                app.settings.tailscale.inbound_tcp = value.to_string();
+            }
+            "tailscale_inbound_udp" => {
+                app.settings.tailscale.inbound_udp = value.to_string();
+            }
             _ => {}
         }
     }
@@ -301,6 +376,17 @@ mod tests {
         source.core.status.tun = true;
         source.core.status.allow_lan = true;
         source.core.status.system_proxy = false;
+        source.settings.tailscale.enabled = true;
+        source.settings.tailscale.auth_key = "tskey-auth-test".into();
+        source.settings.tailscale.hostname = "rstar".into();
+        source.settings.tailscale.control_url = "https://control.example.com".into();
+        source.settings.tailscale.accept_routes = true;
+        source.settings.tailscale.exit_node = "node-1".into();
+        source.settings.tailscale.exit_node_allow_lan_access = true;
+        source.settings.tailscale.ephemeral = true;
+        source.settings.tailscale.dialer_proxy = "节点选择".into();
+        source.settings.tailscale.inbound_tcp = "7890".into();
+        source.settings.tailscale.inbound_udp = "7891".into();
         let text = serialize(&source);
 
         let mut target = Rstar::new_for_test();
@@ -329,6 +415,17 @@ mod tests {
         assert!(target.core.status.tun);
         assert!(target.core.status.allow_lan);
         assert!(!target.core.status.system_proxy);
+        assert!(target.settings.tailscale.enabled);
+        assert_eq!(target.settings.tailscale.auth_key, "tskey-auth-test");
+        assert_eq!(target.settings.tailscale.hostname, "rstar");
+        assert_eq!(target.settings.tailscale.control_url, "https://control.example.com");
+        assert!(target.settings.tailscale.accept_routes);
+        assert_eq!(target.settings.tailscale.exit_node, "node-1");
+        assert!(target.settings.tailscale.exit_node_allow_lan_access);
+        assert!(target.settings.tailscale.ephemeral);
+        assert_eq!(target.settings.tailscale.dialer_proxy, "节点选择");
+        assert_eq!(target.settings.tailscale.inbound_tcp, "7890");
+        assert_eq!(target.settings.tailscale.inbound_udp, "7891");
     }
 
     #[test]

@@ -21,6 +21,8 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
         app.accent_line(&t)
     };
     let mut restart_core = false;
+    let mut apply_tailscale = false;
+    let mut open_tailscale_login = false;
     ui.scroll().fill().children(|ui| {
         ui.column().w_fill().p(24.0).gap(18.0).children(|ui| {
             widgets::page_header(ui, "设置", "应用外观、代理行为与启动选项", |_ui| {});
@@ -172,6 +174,188 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     &mut app.settings.auto_switch_group,
                     "自动切换分组",
                     Some("规则模式下选择未被规则引用的策略组中的节点时，自动把首个包含该组的手动分组切到该组"),
+                );
+            });
+
+            widgets::settings_group(ui, "Tailscale", |ui| {
+                let login_pending = !app.core.tailscale_login_url.is_empty();
+                let ts = &mut app.settings.tailscale;
+                if switch_row(
+                    ui,
+                    &mut ts.enabled,
+                    "启用 Tailscale",
+                    Some("通过 Concord 内核加入 tailnet，规则与策略组可使用内置 TAILSCALE 出站"),
+                ) {
+                    apply_tailscale = true;
+                }
+                if !ts.enabled {
+                    return;
+                }
+                if login_pending {
+                    widgets::row_divider(ui);
+                    widgets::setting_row(
+                        ui,
+                        "登录状态",
+                        Some("节点需要登录，打开链接在浏览器中完成 Tailscale 授权"),
+                        |ui| {
+                            let warning = ui.theme().warning;
+                            ui.text("等待登录").text_sm().text_color(warning);
+                            if ui
+                                .button("打开登录页")
+                                .icon(IconName::ExternalLink)
+                                .outline()
+                                .small()
+                                .clicked()
+                            {
+                                open_tailscale_login = true;
+                            }
+                        },
+                    );
+                }
+                widgets::row_divider(ui);
+                widgets::setting_row(
+                    ui,
+                    "认证密钥",
+                    Some("可选，填写 tskey-auth-…；留空时通过登录链接完成授权"),
+                    |ui| {
+                        let response = ui
+                            .text_input(&mut ts.auth_key)
+                            .password()
+                            .revealable()
+                            .mono()
+                            .w(260.0)
+                            .placeholder("tskey-auth-…")
+                            .aria_label("Tailscale 认证密钥")
+                            .response();
+                        if response.lost_focus() || response.submitted() {
+                            apply_tailscale = true;
+                        }
+                    },
+                );
+                widgets::row_divider(ui);
+                widgets::setting_row(ui, "主机名", Some("留空使用系统主机名"), |ui| {
+                    let response = ui
+                        .text_input(&mut ts.hostname)
+                        .mono()
+                        .w(220.0)
+                        .placeholder("使用系统主机名")
+                        .aria_label("Tailscale 主机名")
+                        .response();
+                    if response.lost_focus() || response.submitted() {
+                        apply_tailscale = true;
+                    }
+                });
+                widgets::row_divider(ui);
+                widgets::setting_row(
+                    ui,
+                    "出口节点",
+                    Some("节点名称、tailnet IP 或 auto:any；留空不使用出口节点"),
+                    |ui| {
+                        let response = ui
+                            .text_input(&mut ts.exit_node)
+                            .mono()
+                            .w(220.0)
+                            .placeholder("不使用出口节点")
+                            .aria_label("Tailscale 出口节点")
+                            .response();
+                        if response.lost_focus() || response.submitted() {
+                            apply_tailscale = true;
+                        }
+                    },
+                );
+                widgets::row_divider(ui);
+                if switch_row(
+                    ui,
+                    &mut ts.accept_routes,
+                    "接受子网路由",
+                    Some("使用 tailnet 中其他节点公布的子网路由"),
+                ) {
+                    apply_tailscale = true;
+                }
+                widgets::row_divider(ui);
+                if switch_row(
+                    ui,
+                    &mut ts.exit_node_allow_lan_access,
+                    "允许访问出口节点局域网",
+                    Some("经出口节点访问其所在局域网"),
+                ) {
+                    apply_tailscale = true;
+                }
+                widgets::row_divider(ui);
+                if switch_row(
+                    ui,
+                    &mut ts.ephemeral,
+                    "临时节点",
+                    Some("不保存节点状态，重启后以新设备身份加入 tailnet"),
+                ) {
+                    apply_tailscale = true;
+                }
+                widgets::row_divider(ui);
+                widgets::setting_row(
+                    ui,
+                    "控制服务器",
+                    Some("自定义控制服务器（如 Headscale）；留空使用 Tailscale 官方"),
+                    |ui| {
+                        let response = ui
+                            .text_input(&mut ts.control_url)
+                            .mono()
+                            .w(260.0)
+                            .placeholder("https://controlplane.tailscale.com")
+                            .aria_label("Tailscale 控制服务器")
+                            .response();
+                        if response.lost_focus() || response.submitted() {
+                            apply_tailscale = true;
+                        }
+                    },
+                );
+                widgets::row_divider(ui);
+                widgets::setting_row(
+                    ui,
+                    "经由代理",
+                    Some("承载控制与 DERP 连接的代理或策略组，UDP 仍直连"),
+                    |ui| {
+                        let response = ui
+                            .text_input(&mut ts.dialer_proxy)
+                            .mono()
+                            .w(220.0)
+                            .placeholder("直连")
+                            .aria_label("Tailscale 经由代理")
+                            .response();
+                        if response.lost_focus() || response.submitted() {
+                            apply_tailscale = true;
+                        }
+                    },
+                );
+                widgets::row_divider(ui);
+                widgets::setting_row(
+                    ui,
+                    "入站端口",
+                    Some("将 tailnet 节点地址上的指定 TCP/UDP 端口转发到本机回环，逗号分隔"),
+                    |ui| {
+                        let tcp = ui
+                            .text_input(&mut ts.inbound_tcp)
+                            .mono()
+                            .small()
+                            .w(120.0)
+                            .placeholder("TCP")
+                            .aria_label("Tailscale 入站 TCP 端口")
+                            .response();
+                        let udp = ui
+                            .text_input(&mut ts.inbound_udp)
+                            .mono()
+                            .small()
+                            .w(120.0)
+                            .placeholder("UDP")
+                            .aria_label("Tailscale 入站 UDP 端口")
+                            .response();
+                        if tcp.lost_focus()
+                            || tcp.submitted()
+                            || udp.lost_focus()
+                            || udp.submitted()
+                        {
+                            apply_tailscale = true;
+                        }
+                    },
                 );
             });
 
@@ -372,6 +556,14 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     if restart_core {
         app.restart_core();
         app.notify_info("正在重启内核…");
+    }
+    if apply_tailscale {
+        app.apply_tailscale_settings();
+    }
+    if open_tailscale_login
+        && let Err(e) = crate::winutil::open_url(&app.core.tailscale_login_url)
+    {
+        app.notify_error(e);
     }
 }
 

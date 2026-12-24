@@ -42,6 +42,7 @@ pub struct CoreOptions {
     pub memory_limit_mb: u32,
     pub unified_delay: bool,
     pub tun: bool,
+    pub tailscale: profiles::TailscaleConfig,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -160,6 +161,7 @@ enum Event {
     },
     Rules(Vec<RuleEntry>),
     RuleProviders(Vec<RuleProvider>),
+    TailscaleLogin(String),
     Connections {
         items: Vec<Connection>,
         memory_bytes: u64,
@@ -202,6 +204,7 @@ pub struct Core {
     pub closed_connections: VecDeque<ClosedConnection>,
     pub rules: Vec<RuleEntry>,
     pub rule_providers: Vec<RuleProvider>,
+    pub tailscale_login_url: String,
     pub rules_version: u64,
     pub logs: VecDeque<LogLine>,
     logfile: Option<LogFile>,
@@ -253,6 +256,7 @@ impl Core {
             closed_connections: VecDeque::new(),
             rules: Vec::new(),
             rule_providers: Vec::new(),
+            tailscale_login_url: String::new(),
             rules_version: 0,
             logs: VecDeque::new(),
             logfile: None,
@@ -281,6 +285,7 @@ impl Core {
         self.stop_runtime();
         self.testing.clear();
         self.testing_nodes.clear();
+        self.tailscale_login_url.clear();
         let old = std::mem::take(&mut self.connections);
         self.archive_closed(old, now_unix());
         for profile in &mut self.profiles {
@@ -360,6 +365,7 @@ impl Core {
             secret: secret.clone(),
             active_id,
             tun: opts.tun,
+            tailscale: opts.tailscale,
         };
         let profile_yaml = fs::read_to_string(self.paths.profile_file(active_id))
             .unwrap_or_else(|_| profiles::DEFAULT_PROFILE_YAML.to_string());
@@ -558,6 +564,17 @@ impl Core {
                 }
                 Event::RuleProviders(providers) => {
                     self.rule_providers = providers;
+                }
+                Event::TailscaleLogin(url) => {
+                    if url.is_empty() {
+                        self.tailscale_login_url.clear();
+                    } else if self.tailscale_login_url != url {
+                        self.tailscale_login_url = url;
+                        notices.push(Notice {
+                            message: "Tailscale 需要登录，可在设置中打开登录链接".into(),
+                            kind: NoticeKind::Warning,
+                        });
+                    }
                 }
                 Event::Connections {
                     items,
@@ -1038,6 +1055,23 @@ impl Core {
                     kind: NoticeKind::Error,
                 }),
             }
+        });
+    }
+
+    pub fn set_tailscale(&mut self, config: profiles::TailscaleConfig) {
+        self.tailscale_login_url.clear();
+        self.enqueue_config(move |shared| {
+            let previous = shared.runtime().tailscale;
+            shared.update_runtime(|rt| rt.tailscale = config.clone());
+            if let Err(e) = reload_active(&shared) {
+                shared.update_runtime(|rt| rt.tailscale = previous);
+                shared.emit(Event::Toast {
+                    message: format!("应用 Tailscale 设置失败：{e}"),
+                    kind: NoticeKind::Error,
+                });
+                return;
+            }
+            refresh_now(&shared);
         });
     }
 
@@ -1787,6 +1821,13 @@ fn spawn_stderr_thread(stderr: ChildStderr, shared: Arc<Shared>) {
             if line.trim().is_empty() {
                 continue;
             }
+            if let Some(url) = parse_tailscale_login_line(&line) {
+                shared.emit(Event::TailscaleLogin(url));
+            } else if line.contains("[Tailscale]")
+                && (line.contains("state: Running") || line.contains("state: NeedsLogin"))
+            {
+                shared.emit(Event::TailscaleLogin(String::new()));
+            }
             let (level, message) = parse_log_line(&line);
             shared.emit(Event::Log(LogLine::new(
                 local_hms(),
@@ -1795,6 +1836,12 @@ fn spawn_stderr_thread(stderr: ChildStderr, shared: Arc<Shared>) {
             )));
         }
     });
+}
+
+fn parse_tailscale_login_line(line: &str) -> Option<String> {
+    let (_, rest) = line.split_once("to authenticate, visit:")?;
+    let url = rest.split_whitespace().next()?;
+    (url.starts_with("http://") || url.starts_with("https://")).then(|| url.to_string())
 }
 
 fn parse_log_line(line: &str) -> (LogLevel, String) {
@@ -2623,6 +2670,14 @@ mod tests {
         let (level, msg) = parse_log_line("plain line");
         assert!(matches!(level, LogLevel::Info));
         assert_eq!(msg, "plain line");
+        assert_eq!(
+            parse_tailscale_login_line(
+                "[WARNING] [Tailscale](TAILSCALE) to authenticate, visit: https://login.tailscale.com/a/abc"
+            )
+            .as_deref(),
+            Some("https://login.tailscale.com/a/abc")
+        );
+        assert_eq!(parse_tailscale_login_line("[WARNING] [Tailscale] login failed"), None);
     }
 
     #[test]
