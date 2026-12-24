@@ -29,7 +29,8 @@ fn main() -> Result<(), cpui::Error> {
     };
     let mut state = Rstar::new();
     state.start_core();
-    let show = !(cfg!(windows) && state.settings.start_minimized);
+    let show = !(cfg!(windows) && state.settings.start_minimized)
+        || std::env::args().any(|arg| arg == "--show");
     let (light, dark) = state.themes();
     let mut fonts = FontSet::default();
     if let Some(spec) = app::font_spec(&state.settings.ui_font) {
