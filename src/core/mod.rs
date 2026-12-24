@@ -1341,6 +1341,48 @@ impl Core {
         }
     }
 
+    pub fn profile_text(&self, id: u64) -> String {
+        fs::read_to_string(self.paths.profile_file(id)).unwrap_or_default()
+    }
+
+    pub fn save_profile_local(&mut self, id: u64, content: String) -> Result<(), String> {
+        let Some(index) = self.profiles.iter().position(|p| p.id == id) else {
+            return Err("订阅不存在".into());
+        };
+        if !self.profiles[index].url.trim().is_empty() {
+            return Err("仅本地配置可直接编辑".into());
+        }
+        profiles::validate_profile_yaml(&content)?;
+        let bin = self
+            .shared
+            .as_ref()
+            .map(|shared| shared.bin.clone())
+            .or_else(find_concord)
+            .ok_or_else(|| "未找到 Concord 内核，无法校验配置".to_string())?;
+        let _ = fs::create_dir_all(&self.paths.core_home);
+        let pending = temp_path_in(&self.paths.core_home, &format!("pending-edit-{id}"));
+        if let Err(e) = fs::write(&pending, &content) {
+            let _ = fs::remove_file(&pending);
+            return Err(format!("写入临时文件失败：{e}"));
+        }
+        let valid = profiles::validate_profile(&bin, &pending);
+        let _ = fs::remove_file(&pending);
+        valid?;
+        let file = self.paths.profile_file(id);
+        if let Some(dir) = file.parent() {
+            fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
+        }
+        profiles::write_atomic(&file, &content)?;
+        let nodes = profiles::count_proxies(&content);
+        let profile = &mut self.profiles[index];
+        profile.nodes = nodes;
+        profile.updated_secs = now_unix();
+        let active = profile.active;
+        profiles::save(&self.paths, &self.profiles);
+        self.reload_extension_if_active(active, "配置已保存");
+        Ok(())
+    }
+
     pub fn override_text(&self, id: u64) -> String {
         fs::read_to_string(self.paths.override_file(id)).unwrap_or_default()
     }
@@ -2363,11 +2405,12 @@ fn is_transport_error(message: &str) -> bool {
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn temp_config_path(shared: &Shared, tag: &str) -> PathBuf {
+    temp_path_in(&shared.paths.core_home, tag)
+}
+
+fn temp_path_in(dir: &Path, tag: &str) -> PathBuf {
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    shared
-        .paths
-        .core_home
-        .join(format!("{tag}-{}-{seq}.yaml", std::process::id()))
+    dir.join(format!("{tag}-{}-{seq}.yaml", std::process::id()))
 }
 
 fn lock_config(shared: &Shared) -> std::sync::MutexGuard<'_, ()> {

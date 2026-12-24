@@ -304,6 +304,18 @@ fn parse_yaml_value(text: &str, label: &str) -> Result<Value, String> {
     serde_saphyr::from_str::<Value>(text).map_err(|e| format!("{label}解析失败：{e}"))
 }
 
+/// Parses and validates a profile YAML document.
+pub fn validate_profile_yaml(yaml: &str) -> Result<(), String> {
+    if yaml.trim().is_empty() {
+        return Err("配置内容不能为空".into());
+    }
+    let doc = parse_yaml_value(yaml, "配置")?;
+    if !doc.is_object() {
+        return Err("配置顶层必须是 YAML 映射".into());
+    }
+    Ok(())
+}
+
 /// Parses and validates an override YAML document.
 pub fn validate_override_yaml(override_yaml: &str) -> Result<(), String> {
     if override_yaml.trim().is_empty() {
@@ -910,6 +922,14 @@ mod tests {
         assert_eq!(rules[1], "MATCH,DIRECT");
         assert_eq!(rules[2], "MATCH,REJECT");
         assert_eq!(value["proxies"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn validates_profile_yaml_document() {
+        assert!(validate_profile_yaml("mode: rule\nrules:\n  - MATCH,DIRECT\n").is_ok());
+        assert!(validate_profile_yaml("  \n").is_err());
+        assert!(validate_profile_yaml("- a\n- b\n").is_err());
+        assert!(validate_profile_yaml("proxies: [\n").is_err());
     }
 
     #[test]

@@ -113,6 +113,7 @@ pub struct ProxyUi {
 #[derive(Default)]
 pub struct ProfileEditState {
     pub id: u64,
+    pub local: bool,
     pub name: String,
     pub url: String,
     pub interval_hours: u32,
@@ -131,6 +132,7 @@ pub struct ProfileUi {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum EditorKind {
+    Profile,
     Override,
     Script,
 }
@@ -574,6 +576,7 @@ impl Rstar {
         };
         let profile_name = profile.name.clone();
         let content = match kind {
+            EditorKind::Profile => self.core.profile_text(id),
             EditorKind::Override => self.core.override_text(id),
             EditorKind::Script => self.core.script_text(id),
         };

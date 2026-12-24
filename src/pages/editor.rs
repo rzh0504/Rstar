@@ -38,6 +38,12 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
     let focused = ui.window_focused();
     let maximized = ui.window_maximized();
     let (kind_title, hint, placeholder, syntax) = match state.kind {
+        EditorKind::Profile => (
+            "订阅配置",
+            "直接编辑本地配置 YAML，保存后校验并应用到内核",
+            "# 在此编写配置 YAML",
+            Syntax::Yaml,
+        ),
         EditorKind::Override => (
             "覆写配置",
             "相同顶层键覆盖原配置，prepend-xxx / append-xxx 可前插或追加列表项",
@@ -328,9 +334,14 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
     }
     if do_format {
         let formatted = match state.kind {
-            EditorKind::Override => {
+            EditorKind::Profile | EditorKind::Override => {
                 let text = crate::code_format::format_yaml(&state.editor.text);
-                crate::core::profiles::validate_override_yaml(&text).and_then(|()| {
+                let checked = if state.kind == EditorKind::Profile {
+                    crate::core::profiles::validate_profile_yaml(&text)
+                } else {
+                    crate::core::profiles::validate_override_yaml(&text)
+                };
+                checked.and_then(|()| {
                     if state.editor.text.trim().is_empty() {
                         return Ok(text);
                     }
@@ -362,6 +373,7 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
     if save {
         let content = state.editor.text.clone();
         let result = match state.kind {
+            EditorKind::Profile => app.core.save_profile_local(state.profile_id, content),
             EditorKind::Override => app.core.save_profile_override(state.profile_id, content),
             EditorKind::Script => app.core.save_profile_script(state.profile_id, content),
         };

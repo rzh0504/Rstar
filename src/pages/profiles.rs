@@ -13,6 +13,7 @@ enum ProfileAction {
     Delete(u64),
     Copy(String),
     EditInfo(u64),
+    EditConfig(u64),
     EditOverride(u64),
     EditScript(u64),
     Reorder {
@@ -217,6 +218,14 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 {
                                     action = Some(ProfileAction::EditInfo(profile.id));
                                 }
+                                if profile.url.trim().is_empty()
+                                    && ui
+                                        .menu_item("编辑配置")
+                                        .icon(IconName::FileCode)
+                                        .clicked()
+                                {
+                                    action = Some(ProfileAction::EditConfig(profile.id));
+                                }
                                 if ui
                                     .menu_item("覆写配置")
                                     .icon(IconName::Brackets)
@@ -305,6 +314,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             if let Some(profile) = app.core.profiles.iter().find(|p| p.id == id) {
                 app.profile_ui.edit = Some(ProfileEditState {
                     id,
+                    local: profile.url.trim().is_empty(),
                     name: profile.name.clone(),
                     url: profile.url.clone(),
                     interval_hours: profile.interval_hours,
@@ -312,6 +322,11 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     error: None,
                 });
                 ui.open_dialog("edit_profile");
+            }
+        }
+        ProfileAction::EditConfig(id) => {
+            if app.open_editor(id, EditorKind::Profile) {
+                crate::pages::editor::open_window(ui);
             }
         }
         ProfileAction::EditOverride(id) => {
@@ -412,22 +427,24 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
                             .placeholder("例如：个人订阅")
                             .autofocus();
                     });
-                let url_text = state.url.trim();
-                let url_problem =
-                    (!url_text.is_empty()
-                        && !(url_text.starts_with("http://")
-                            || url_text.starts_with("https://")))
-                    .then_some("链接需以 http:// 或 https:// 开头");
-                ui.field("订阅链接")
-                    .description("留空表示本地配置，不自动更新")
-                    .when_some(url_problem.filter(|_| state.tried), |f, msg| {
-                        f.error(msg)
-                    })
-                    .children(|ui| {
-                        ui.text_input(&mut state.url)
-                            .placeholder("https://example.com/subscribe?token=…")
-                            .mono();
-                    });
+                if !state.local {
+                    let url_text = state.url.trim();
+                    let url_problem =
+                        (!url_text.is_empty()
+                            && !(url_text.starts_with("http://")
+                                || url_text.starts_with("https://")))
+                        .then_some("链接需以 http:// 或 https:// 开头");
+                    ui.field("订阅链接")
+                        .description("留空表示本地配置，不自动更新")
+                        .when_some(url_problem.filter(|_| state.tried), |f, msg| {
+                            f.error(msg)
+                        })
+                        .children(|ui| {
+                            ui.text_input(&mut state.url)
+                                .placeholder("https://example.com/subscribe?token=…")
+                                .mono();
+                        });
+                }
                 ui.field("更新间隔")
                     .description("单位小时，0 表示仅手动更新")
                     .children(|ui| {
@@ -455,7 +472,11 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
         if submit {
             state.tried = true;
             let name = state.name.trim().to_string();
-            let url = state.url.trim().to_string();
+            let url = if state.local {
+                String::new()
+            } else {
+                state.url.trim().to_string()
+            };
             let valid = !name.is_empty()
                 && (url.is_empty()
                     || url.starts_with("http://")
