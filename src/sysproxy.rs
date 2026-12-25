@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -14,6 +14,9 @@ use crate::store;
 use crate::winutil;
 
 const INTERNET_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+/// Failed registry writes are retried at this interval instead of every sync call, so a
+/// transient failure neither spams errors nor sticks forever.
+const RETRY_INTERVAL: Duration = Duration::from_secs(30);
 pub const DEFAULT_BYPASS: &str = "localhost;127.*;<local>;*.local;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*";
 
 /// Normalizes a bypass list typed as one entry per line or semicolon-separated.
@@ -199,7 +202,8 @@ pub struct SystemProxy {
     snapshot: Option<Snapshot>,
     failed_port: Option<u16>,
     failed_bypass: Option<String>,
-    restore_failed: bool,
+    failed_at: Option<Instant>,
+    restore_failed_at: Option<Instant>,
     guard: Option<Guard>,
 }
 
@@ -212,7 +216,8 @@ impl SystemProxy {
             snapshot: load_snapshot(),
             failed_port: None,
             failed_bypass: None,
-            restore_failed: false,
+            failed_at: None,
+            restore_failed_at: None,
             guard: Guard::spawn(),
         }
     }
@@ -226,7 +231,8 @@ impl SystemProxy {
             snapshot: None,
             failed_port: None,
             failed_bypass: None,
-            restore_failed: false,
+            failed_at: None,
+            restore_failed_at: None,
             guard: None,
         }
     }
@@ -244,7 +250,7 @@ impl SystemProxy {
             return Ok(SyncOutcome::Unchanged);
         }
         if enabled {
-            self.restore_failed = false;
+            self.restore_failed_at = None;
             if self.applied_port == Some(port) && self.applied_bypass.as_deref() == Some(bypass) {
                 if self.applied_guard != guard_enabled {
                     self.applied_guard = guard_enabled;
@@ -254,7 +260,10 @@ impl SystemProxy {
                 }
                 return Ok(SyncOutcome::Unchanged);
             }
-            if self.failed_port == Some(port) && self.failed_bypass.as_deref() == Some(bypass) {
+            if self.failed_port == Some(port)
+                && self.failed_bypass.as_deref() == Some(bypass)
+                && self.failed_at.is_some_and(|at| at.elapsed() < RETRY_INTERVAL)
+            {
                 return Ok(SyncOutcome::Unchanged);
             }
             let first = self.snapshot.is_none();
@@ -275,6 +284,7 @@ impl SystemProxy {
                     self.applied_guard = guard_enabled;
                     self.failed_port = None;
                     self.failed_bypass = None;
+                    self.failed_at = None;
                     if let Some(guard) = &self.guard {
                         guard.update(guard_enabled, port, bypass);
                     }
@@ -287,6 +297,7 @@ impl SystemProxy {
                 Err(e) => {
                     self.failed_port = Some(port);
                     self.failed_bypass = Some(bypass.to_string());
+                    self.failed_at = Some(Instant::now());
                     Err(format!("设置系统代理失败：{e}"))
                 }
             }
@@ -297,7 +308,7 @@ impl SystemProxy {
             if self.applied_port.is_none() && self.snapshot.is_none() {
                 return Ok(SyncOutcome::Unchanged);
             }
-            if self.restore_failed {
+            if self.restore_failed_at.is_some_and(|at| at.elapsed() < RETRY_INTERVAL) {
                 return Ok(SyncOutcome::Unchanged);
             }
             let had_snapshot = self.snapshot.is_some();
@@ -310,10 +321,11 @@ impl SystemProxy {
             self.applied_guard = false;
             self.failed_port = None;
             self.failed_bypass = None;
+            self.failed_at = None;
             match result {
                 Ok(()) => {
                     self.snapshot = None;
-                    self.restore_failed = false;
+                    self.restore_failed_at = None;
                     let _ = fs::remove_file(snapshot_path());
                     Ok(if had_snapshot {
                         SyncOutcome::Restored
@@ -322,7 +334,7 @@ impl SystemProxy {
                     })
                 }
                 Err(e) => {
-                    self.restore_failed = true;
+                    self.restore_failed_at = Some(Instant::now());
                     Err(format!("恢复系统代理失败：{e}"))
                 }
             }
@@ -338,6 +350,7 @@ impl SystemProxy {
 
 impl Drop for SystemProxy {
     fn drop(&mut self) {
+        self.restore_failed_at = None;
         self.restore();
         if let Some(guard) = self.guard.take() {
             guard.stop();
