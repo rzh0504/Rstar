@@ -700,7 +700,7 @@ pub fn download(url: &str, tmp_dir: &Path) -> Result<Download, String> {
     if !output.status.success() || !code.starts_with('2') {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(if code.is_empty() {
-            format!("下载订阅失败：{}", stderr.trim())
+            format!("下载订阅失败：{}", crate::model::redact_links(stderr.trim()))
         } else {
             format!("下载订阅失败：HTTP {code}")
         });
