@@ -1158,7 +1158,8 @@ impl Core {
             has_override: false,
             has_script: false,
         });
-        spawn_worker(move || {
+        let fail_shared = shared.clone();
+        if !spawn_worker(move || {
             let result = download_into_profile(&shared, id, &url, false).map(|d| {
                 let name_override = if keep_name { None } else { d.title };
                 (
@@ -1184,7 +1185,14 @@ impl Core {
                 name_override,
                 result,
             });
-        });
+        }) {
+            fail_shared.emit(Event::ProfileUpdated {
+                id,
+                remove_on_fail: true,
+                name_override: None,
+                result: Err("系统资源不足，无法启动下载任务".into()),
+            });
+        }
     }
 
     pub fn import_local_profile(&mut self, name: String, content: String) -> Result<(), String> {
@@ -1223,7 +1231,8 @@ impl Core {
         profiles::save(&self.paths, &self.profiles);
         self.reschedule();
         let paths = self.paths.clone();
-        spawn_worker(move || {
+        let fail_shared = shared.clone();
+        if !spawn_worker(move || {
             let result = (|| -> Result<ProfileUpdate, String> {
                 let _ = fs::create_dir_all(&paths.core_home);
                 let tmp = temp_config_path(&shared, &format!("pending-local-{id}"));
@@ -1250,7 +1259,14 @@ impl Core {
                 name_override: None,
                 result,
             });
-        });
+        }) {
+            fail_shared.emit(Event::ProfileUpdated {
+                id,
+                remove_on_fail: true,
+                name_override: None,
+                result: Err("系统资源不足，无法启动校验任务".into()),
+            });
+        }
         Ok(())
     }
 
@@ -1267,7 +1283,8 @@ impl Core {
         profile.updating = true;
         let url = profile.url.clone();
         self.reschedule();
-        spawn_worker(move || {
+        let fail_shared = shared.clone();
+        if !spawn_worker(move || {
             let result = download_into_profile(&shared, id, &url, true).map(|d| ProfileUpdate {
                 updated_secs: d.updated_secs,
                 nodes: d.nodes,
@@ -1283,7 +1300,14 @@ impl Core {
                 name_override: None,
                 result,
             });
-        });
+        }) {
+            fail_shared.emit(Event::ProfileUpdated {
+                id,
+                remove_on_fail: false,
+                name_override: None,
+                result: Err("系统资源不足，无法启动下载任务".into()),
+            });
+        }
     }
 
     pub fn update_all_profiles(&mut self) {
@@ -1300,7 +1324,8 @@ impl Core {
         self.reschedule();
         for (id, url) in tasks {
             let shared = shared.clone();
-            spawn_worker(move || {
+            let fail_shared = shared.clone();
+            if !spawn_worker(move || {
                 let result =
                     download_into_profile(&shared, id, &url, true).map(|d| ProfileUpdate {
                         updated_secs: d.updated_secs,
@@ -1317,7 +1342,14 @@ impl Core {
                     name_override: None,
                     result,
                 });
-            });
+            }) {
+                fail_shared.emit(Event::ProfileUpdated {
+                    id,
+                    remove_on_fail: false,
+                    name_override: None,
+                    result: Err("系统资源不足，无法启动下载任务".into()),
+                });
+            }
         }
     }
 
@@ -1414,7 +1446,8 @@ impl Core {
         let Some(shared) = self.shared.clone() else {
             return Err("内核未启动，无法校验配置文件".into());
         };
-        spawn_worker(move || {
+        let fail_shared = shared.clone();
+        if !spawn_worker(move || {
             let result = (|| -> Result<u32, String> {
                 let _ = fs::create_dir_all(&shared.paths.core_home);
                 let pending = temp_config_path(&shared, &format!("pending-edit-{id}"));
@@ -1454,7 +1487,13 @@ impl Core {
                     result: Err(e),
                 }),
             }
-        });
+        }) {
+            fail_shared.emit(Event::LocalProfileSaved {
+                id,
+                nodes: 0,
+                result: Err("系统资源不足，无法启动校验任务".into()),
+            });
+        }
         Ok(())
     }
 
@@ -1637,8 +1676,10 @@ impl Drop for Core {
 }
 
 /// Spawns a bridge/worker thread with a smaller stack to keep the shell's footprint low.
-fn spawn_worker(f: impl FnOnce() + Send + 'static) {
-    let _ = thread::Builder::new().stack_size(256 * 1024).spawn(f);
+/// Returns false when the thread could not be created; one-shot callers must then report
+/// failure themselves so pending UI state does not stick.
+fn spawn_worker(f: impl FnOnce() + Send + 'static) -> bool {
+    thread::Builder::new().stack_size(256 * 1024).spawn(f).is_ok()
 }
 
 /// Waits for the next scheduled subscription update and wakes the core when it is due.
@@ -2430,7 +2471,10 @@ const TEST_CONCURRENCY: usize = 16;
 
 fn spawn_test_task(shared: Arc<Shared>, groups: Vec<String>, nodes: Vec<String>) {
     let cleanup_nodes = nodes.clone();
-    spawn_worker(move || {
+    let fail_shared = shared.clone();
+    let fail_groups = groups.clone();
+    let fail_nodes = cleanup_nodes.clone();
+    if !spawn_worker(move || {
         let queue = Arc::new(Mutex::new(VecDeque::from(nodes)));
         let fatal = Arc::new(Mutex::new(None::<String>));
         let aborted = Arc::new(AtomicBool::new(false));
@@ -2486,7 +2530,13 @@ fn spawn_test_task(shared: Arc<Shared>, groups: Vec<String>, nodes: Vec<String>)
             nodes: cleanup_nodes,
             error,
         });
-    });
+    }) {
+        fail_shared.emit(Event::TestDone {
+            groups: fail_groups,
+            nodes: fail_nodes,
+            error: Some("系统资源不足，无法启动测速任务".into()),
+        });
+    }
 }
 
 fn probe_node_delay(api: &Api, node: &str) -> Result<Delay, String> {
