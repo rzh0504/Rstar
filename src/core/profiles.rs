@@ -389,6 +389,9 @@ pub fn build_core_config_with(
 }
 
 const SCRIPT_TIMEOUT: Duration = Duration::from_millis(2000);
+const SCRIPT_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
+// Workers run on 256KB native stacks; keep the JS stack well below that.
+const SCRIPT_STACK_LIMIT: usize = 128 * 1024;
 
 fn parse_yaml_value(text: &str, label: &str) -> Result<Value, String> {
     serde_saphyr::from_str::<Value>(text).map_err(|e| format!("{label}解析失败：{e}"))
@@ -529,6 +532,8 @@ fn merge_list(
 
 fn run_script(config_json: &str, script: &str) -> Result<String, String> {
     let runtime = Runtime::new().map_err(|e| format!("扩展脚本初始化失败：{e}"))?;
+    runtime.set_memory_limit(SCRIPT_MEMORY_LIMIT);
+    runtime.set_max_stack_size(SCRIPT_STACK_LIMIT);
     let deadline = Instant::now() + SCRIPT_TIMEOUT;
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
     let context = Context::full(&runtime).map_err(|e| format!("扩展脚本初始化失败：{e}"))?;
@@ -1062,6 +1067,25 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("boom"), "{err}");
+    }
+
+    #[test]
+    fn bounds_script_recursion_and_memory() {
+        let base = "rules:\n  - MATCH,DIRECT\n";
+        let err = prepare_profile_yaml(
+            base,
+            "",
+            "function main(config) { function f() { return f(); } return f(); }",
+        )
+        .unwrap_err();
+        assert!(err.contains("扩展脚本执行失败"), "{err}");
+        let err = prepare_profile_yaml(
+            base,
+            "",
+            "function main(config) { const a = []; for (;;) { a.push(new Array(1024)); } return config; }",
+        )
+        .unwrap_err();
+        assert!(err.contains("扩展脚本"), "{err}");
     }
 
     #[test]
