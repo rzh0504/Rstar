@@ -1214,7 +1214,7 @@ impl Core {
                 let _ = fs::remove_file(&tmp);
                 valid?;
                 let _ = fs::create_dir_all(&paths.profiles_dir);
-                fs::write(paths.profile_file(id), &content)
+                crate::store::write_atomic(&paths.profile_file(id), &content)
                     .map_err(|e| format!("保存配置文件失败：{e}"))?;
                 Ok(ProfileUpdate {
                     updated_secs: now_unix(),
@@ -1412,7 +1412,7 @@ impl Core {
         if let Some(dir) = file.parent() {
             fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
         }
-        profiles::write_atomic(&file, &content)?;
+        crate::store::write_atomic(&file, &content)?;
         let nodes = profiles::count_proxies(&content);
         let profile = &mut self.profiles[index];
         profile.nodes = nodes;
@@ -1488,7 +1488,7 @@ impl Core {
         if let Some(dir) = file.parent() {
             fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
         }
-        profiles::write_atomic(&file, content)
+        crate::store::write_atomic(&file, content)
     }
 
     fn reload_extension_if_active(&mut self, active: bool, saved: &'static str) {
@@ -1696,7 +1696,7 @@ fn save_traffic_file(day: u32, up_mb: f64, down_mb: f64) {
         "down_mb": down_mb,
     });
     if let Ok(text) = serde_json::to_string(&value) {
-        let _ = fs::write(path, text);
+        let _ = crate::store::write_atomic(&path, &text);
     }
 }
 
@@ -2586,7 +2586,7 @@ fn apply_profile_yaml_locked(
         return Err(e);
     }
     let _ = fs::remove_file(&pending);
-    profiles::write_atomic(&shared.paths.core_config(), &config)?;
+    crate::store::write_atomic(&shared.paths.core_config(), &config)?;
     let path_text = shared.paths.core_config().to_string_lossy().replace('\\', "/");
     let body = serde_json::json!({ "path": path_text }).to_string();
     shared.api.put_configs(&body)?;
@@ -2631,7 +2631,7 @@ fn download_into_profile(
         return Err("订阅已删除".into());
     }
     let file = shared.paths.profile_file(id);
-    fs::write(&file, &dl.body).map_err(|e| format!("保存订阅文件失败：{e}"))?;
+    crate::store::write_atomic(&file, &dl.body).map_err(|e| format!("保存订阅文件失败：{e}"))?;
     let mut apply_error = None;
     let mut applied = false;
     if apply_if_active {

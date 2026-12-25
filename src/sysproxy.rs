@@ -77,7 +77,7 @@ fn save_snapshot(snapshot: &Snapshot) {
         "override": snapshot.override_list,
     });
     if let Ok(text) = serde_json::to_string(&value) {
-        let _ = fs::write(path, text);
+        let _ = store::write_atomic(&path, &text);
     }
 }
 
