@@ -1604,14 +1604,12 @@ impl Core {
                         let result = activate_profile_now(&shared, next_id);
                         let ok = result.is_ok();
                         if !ok {
-                            shared.update_runtime(|rt| rt.active_id = 0);
-                            if let Err(e) =
-                                apply_profile_yaml(&shared, profiles::DEFAULT_PROFILE_YAML)
-                            {
-                                shared.emit(Event::Toast {
+                            match apply_profile_yaml(&shared, profiles::DEFAULT_PROFILE_YAML) {
+                                Ok(()) => shared.update_runtime(|rt| rt.active_id = 0),
+                                Err(e) => shared.emit(Event::Toast {
                                     message: format!("恢复默认配置失败：{e}"),
                                     kind: NoticeKind::Error,
-                                });
+                                }),
                             }
                         }
                         shared.emit(Event::ProfileActivated {
@@ -1623,9 +1621,11 @@ impl Core {
                 }
                 None => {
                     self.enqueue_config(move |shared| {
-                        shared.update_runtime(|rt| rt.active_id = 0);
                         match apply_profile_yaml(&shared, profiles::DEFAULT_PROFILE_YAML) {
-                            Ok(()) => refresh_now(&shared),
+                            Ok(()) => {
+                                shared.update_runtime(|rt| rt.active_id = 0);
+                                refresh_now(&shared);
+                            }
                             Err(e) => shared.emit(Event::Toast {
                                 message: format!("重置内核配置失败：{e}"),
                                 kind: NoticeKind::Error,
