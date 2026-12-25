@@ -27,6 +27,7 @@ fn main() -> Result<(), cpui::Error> {
     let Some(_instance) = instance::acquire() else {
         return Ok(());
     };
+    sysproxy::install_panic_hook();
     let mut state = Rstar::new();
     state.start_core();
     let show = !(cfg!(windows) && state.settings.start_minimized)

@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -349,6 +350,7 @@ fn apply(port: u16, bypass: &str) -> Result<(), String> {
     winutil::reg_set_str(INTERNET_SETTINGS, "ProxyOverride", bypass)?;
     winutil::reg_set_u32(INTERNET_SETTINGS, "ProxyEnable", 1)?;
     winutil::refresh_internet();
+    PROXY_APPLIED.store(true, Ordering::SeqCst);
     Ok(())
 }
 
@@ -366,7 +368,30 @@ fn restore(snapshot: &Snapshot) -> Result<(), String> {
         None => winutil::reg_delete(INTERNET_SETTINGS, "ProxyEnable")?,
     }
     winutil::refresh_internet();
+    PROXY_APPLIED.store(false, Ordering::SeqCst);
     Ok(())
+}
+
+static PROXY_APPLIED: AtomicBool = AtomicBool::new(false);
+
+/// With `panic = "abort"` a panic skips every Drop, leaving the system proxy pointing at a
+/// kernel that the job object already killed. Restore it from the panic hook instead.
+pub fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if PROXY_APPLIED.swap(false, Ordering::SeqCst) {
+            match load_snapshot() {
+                Some(snapshot) => {
+                    let _ = restore(&snapshot);
+                }
+                None => {
+                    let _ = winutil::reg_set_u32(INTERNET_SETTINGS, "ProxyEnable", 0);
+                    winutil::refresh_internet();
+                }
+            }
+        }
+        previous(info);
+    }));
 }
 
 #[cfg(test)]
