@@ -191,6 +191,11 @@ enum Event {
         id: u64,
         result: Result<(), String>,
     },
+    LocalProfileSaved {
+        id: u64,
+        nodes: u32,
+        result: Result<(), String>,
+    },
     AutoUpdateTick,
 }
 
@@ -216,6 +221,8 @@ pub struct Core {
     pub memory_mb: f32,
     pub testing: HashSet<String>,
     pub testing_nodes: HashSet<String>,
+    /// Outcome of the latest background local-profile save, consumed by the editor UI.
+    pub local_save: Option<(u64, Result<(), String>)>,
     shared: Option<Arc<Shared>>,
     config_tx: Option<Sender<ConfigTask>>,
     schedule_tx: Option<Sender<u64>>,
@@ -268,6 +275,7 @@ impl Core {
             memory_mb: 0.0,
             testing: HashSet::new(),
             testing_nodes: HashSet::new(),
+            local_save: None,
             shared: None,
             config_tx: None,
             schedule_tx: None,
@@ -762,6 +770,16 @@ impl Core {
                         kind: NoticeKind::Error,
                     }),
                 },
+                Event::LocalProfileSaved { id, nodes, result } => {
+                    if result.is_ok()
+                        && let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id)
+                    {
+                        profile.nodes = nodes;
+                        profile.updated_secs = now_unix();
+                        profiles_dirty = true;
+                    }
+                    self.local_save = Some((id, result));
+                }
             }
         }
         if profiles_dirty {
@@ -1386,40 +1404,57 @@ impl Core {
     }
 
     pub fn save_profile_local(&mut self, id: u64, content: String) -> Result<(), String> {
-        let Some(index) = self.profiles.iter().position(|p| p.id == id) else {
+        let Some(profile) = self.profiles.iter().find(|p| p.id == id) else {
             return Err("订阅不存在".into());
         };
-        if !self.profiles[index].url.trim().is_empty() {
+        if !profile.url.trim().is_empty() {
             return Err("仅本地配置可直接编辑".into());
         }
         profiles::validate_profile_yaml(&content)?;
-        let bin = self
-            .shared
-            .as_ref()
-            .map(|shared| shared.bin.clone())
-            .or_else(find_concord)
-            .ok_or_else(|| "未找到 Concord 内核，无法校验配置".to_string())?;
-        let _ = fs::create_dir_all(&self.paths.core_home);
-        let pending = temp_path_in(&self.paths.core_home, &format!("pending-edit-{id}"));
-        if let Err(e) = fs::write(&pending, &content) {
-            let _ = fs::remove_file(&pending);
-            return Err(format!("写入临时文件失败：{e}"));
-        }
-        let valid = profiles::validate_profile(&bin, &pending);
-        let _ = fs::remove_file(&pending);
-        valid?;
-        let file = self.paths.profile_file(id);
-        if let Some(dir) = file.parent() {
-            fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
-        }
-        crate::store::write_atomic(&file, &content)?;
-        let nodes = profiles::count_proxies(&content);
-        let profile = &mut self.profiles[index];
-        profile.nodes = nodes;
-        profile.updated_secs = now_unix();
-        let active = profile.active;
-        profiles::save(&self.paths, &self.profiles);
-        self.reload_extension_if_active(active, "配置已保存");
+        let Some(shared) = self.shared.clone() else {
+            return Err("内核未启动，无法校验配置文件".into());
+        };
+        spawn_worker(move || {
+            let result = (|| -> Result<u32, String> {
+                let _ = fs::create_dir_all(&shared.paths.core_home);
+                let pending = temp_config_path(&shared, &format!("pending-edit-{id}"));
+                if let Err(e) = fs::write(&pending, &content) {
+                    let _ = fs::remove_file(&pending);
+                    return Err(format!("写入临时文件失败：{e}"));
+                }
+                let valid = profiles::validate_profile(&shared.bin, &pending);
+                let _ = fs::remove_file(&pending);
+                valid?;
+                let file = shared.paths.profile_file(id);
+                if let Some(dir) = file.parent() {
+                    fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
+                }
+                crate::store::write_atomic(&file, &content)?;
+                Ok(profiles::count_proxies(&content))
+            })();
+            match result {
+                Ok(nodes) => {
+                    match apply_profile_if_active(&shared, id, &content) {
+                        Some(Ok(())) => refresh_now(&shared),
+                        Some(Err(e)) => shared.emit(Event::Toast {
+                            message: format!("配置已保存，但应用失败：{e}"),
+                            kind: NoticeKind::Warning,
+                        }),
+                        None => {}
+                    }
+                    shared.emit(Event::LocalProfileSaved {
+                        id,
+                        nodes,
+                        result: Ok(()),
+                    });
+                }
+                Err(e) => shared.emit(Event::LocalProfileSaved {
+                    id,
+                    nodes: 0,
+                    result: Err(e),
+                }),
+            }
+        });
         Ok(())
     }
 

@@ -71,7 +71,8 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
         ui.request_repaint();
     }
     let mut win_action = None;
-    let mut save = ui.shortcut_pressed(Shortcut::command('s')) && state.modified();
+    let mut save =
+        ui.shortcut_pressed(Shortcut::command('s')) && state.modified() && !state.saving;
     let mut do_format = ui.shortcut_pressed(format_shortcut);
     let mut cancel = false;
     let mut close_editor = false;
@@ -162,10 +163,10 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 }
                                 let modified = state.modified();
                                 if ui
-                                    .button("保存")
+                                    .button(if state.saving { "校验中…" } else { "保存" })
                                     .icon(IconName::Save)
                                     .primary()
-                                    .disabled(!modified)
+                                    .disabled(!modified || state.saving)
                                     .clicked()
                                 {
                                     save = true;
@@ -372,13 +373,24 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
     }
     if save {
         let content = state.editor.text.clone();
+        state.error = None;
         let result = match state.kind {
-            EditorKind::Profile => app.core.save_profile_local(state.profile_id, content),
+            EditorKind::Profile => {
+                let result = app.core.save_profile_local(state.profile_id, content);
+                if result.is_ok() {
+                    state.saving = true;
+                }
+                result
+            }
             EditorKind::Override => app.core.save_profile_override(state.profile_id, content),
             EditorKind::Script => app.core.save_profile_script(state.profile_id, content),
         };
         match result {
-            Ok(()) => close_editor = true,
+            Ok(()) => {
+                if state.kind != EditorKind::Profile {
+                    close_editor = true;
+                }
+            }
             Err(e) => {
                 state.error = Some(e);
             }

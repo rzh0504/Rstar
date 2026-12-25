@@ -145,6 +145,7 @@ pub struct EditorState {
     pub original: String,
     pub error: Option<String>,
     pub confirm_discard: bool,
+    pub saving: bool,
 }
 
 impl EditorState {
@@ -471,6 +472,30 @@ impl Rstar {
         for notice in self.core.process() {
             self.push_notice(notice.message, notice.kind);
         }
+        if let Some((id, result)) = self.core.local_save.take() {
+            let matches = self.editor.as_ref().is_some_and(|editor| {
+                editor.kind == EditorKind::Profile && editor.profile_id == id
+            });
+            match result {
+                Ok(()) => {
+                    if matches {
+                        self.editor = None;
+                    } else {
+                        self.notify_success("配置已保存");
+                    }
+                }
+                Err(e) => {
+                    if matches {
+                        if let Some(editor) = &mut self.editor {
+                            editor.saving = false;
+                            editor.error = Some(e);
+                        }
+                    } else {
+                        self.notify_error(format!("保存配置失败：{e}"));
+                    }
+                }
+            }
+        }
     }
 
     pub fn persist_prefs(&mut self) {
@@ -527,6 +552,12 @@ impl Rstar {
     }
 
     pub fn restart_core(&mut self) {
+        if let Some(editor) = &mut self.editor
+            && editor.saving
+        {
+            editor.saving = false;
+            editor.error = Some("内核已重启，请重新保存".into());
+        }
         self.commit_all_pending_settings();
         self.start_core();
     }
@@ -600,6 +631,7 @@ impl Rstar {
             editor: crate::code_editor::CodeEditor::new(content),
             error: None,
             confirm_discard: false,
+            saving: false,
         });
         true
     }
