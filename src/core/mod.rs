@@ -1797,10 +1797,16 @@ fn find_concord() -> Option<PathBuf> {    let exe_name = if cfg!(windows) { "con
             }
         }
     }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("bin")
-        .join(exe_name);
-    manifest.is_file().then_some(manifest)
+    #[cfg(debug_assertions)]
+    {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("bin")
+            .join(exe_name);
+        if manifest.is_file() {
+            return Some(manifest);
+        }
+    }
+    None
 }
 
 fn free_port() -> u16 {
