@@ -9,6 +9,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::http::Api;
 
+const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
 /// Connects to `path` and forwards every text message to `on_text`, reconnecting until `stop`
 /// is set. Blocks the calling thread.
 pub fn stream(api: Api, path: &str, stop: Arc<AtomicBool>, on_text: impl Fn(String)) {
@@ -84,6 +87,9 @@ fn read_frames(
             }
             n => n as usize,
         };
+        if len > MAX_FRAME_BYTES {
+            return Err("WebSocket 帧过大".into());
+        }
         let mask = if masked {
             let mut m = [0u8; 4];
             stream.read_exact(&mut m).map_err(|e| e.to_string())?;
@@ -106,6 +112,9 @@ fn read_frames(
             0x1 | 0x2 => {
                 message.clear();
                 message.extend_from_slice(&payload);
+                if message.len() > MAX_MESSAGE_BYTES {
+                    return Err("WebSocket 消息过大".into());
+                }
                 if fin {
                     on_text(String::from_utf8_lossy(&message).into_owned());
                     message.clear();
@@ -113,6 +122,9 @@ fn read_frames(
             }
             0x0 => {
                 message.extend_from_slice(&payload);
+                if message.len() > MAX_MESSAGE_BYTES {
+                    return Err("WebSocket 消息过大".into());
+                }
                 if fin {
                     on_text(String::from_utf8_lossy(&message).into_owned());
                     message.clear();
@@ -183,4 +195,28 @@ fn base64(data: &[u8]) -> String {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    #[test]
+    fn rejects_oversized_frame_length() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut header = vec![0x81, 0xFF];
+            header.extend_from_slice(&u64::MAX.to_be_bytes());
+            let _ = sock.write_all(&header);
+        });
+        let client = TcpStream::connect(addr).unwrap();
+        let stop = AtomicBool::new(false);
+        let err = read_frames(client, &stop, &|_| {}).unwrap_err();
+        assert!(err.contains("帧过大"));
+        server.join().unwrap();
+    }
 }
