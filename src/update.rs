@@ -84,20 +84,18 @@ pub fn check() -> Result<Option<UpdateInfo>, String> {
 }
 
 pub fn version_newer(latest: &str, current: &str) -> bool {
-    let parts = |v: &str| -> [u64; 3] {
+    let parts = |v: &str| -> ([u64; 3], bool) {
+        let v = v.trim().trim_start_matches(['v', 'V']);
+        let prerelease = v.split('+').next().unwrap_or(v).contains('-');
         let mut out = [0u64; 3];
-        for (i, part) in v
-            .trim()
-            .trim_start_matches(['v', 'V'])
-            .split(['.', '-', '+'])
-            .take(3)
-            .enumerate()
-        {
+        for (i, part) in v.split(['.', '-', '+']).take(3).enumerate() {
             out[i] = part.parse().unwrap_or(0);
         }
-        out
+        (out, prerelease)
     };
-    parts(latest) > parts(current)
+    let (latest_parts, latest_pre) = parts(latest);
+    let (current_parts, current_pre) = parts(current);
+    latest_parts > current_parts || (latest_parts == current_parts && current_pre && !latest_pre)
 }
 
 fn quiet(cmd: &mut Command) {
@@ -120,5 +118,14 @@ mod tests {
         assert!(version_newer("v0.1.2", "0.1.1"));
         assert!(!version_newer("0.1.0", "0.1.0"));
         assert!(!version_newer("0.1.0", "0.2.0"));
+    }
+
+    #[test]
+    fn stable_outranks_same_version_prerelease() {
+        assert!(version_newer("1.0.0", "1.0.0-rc.1"));
+        assert!(!version_newer("1.0.0-rc.1", "1.0.0"));
+        assert!(!version_newer("1.0.0-rc.1", "1.0.0-rc.1"));
+        assert!(version_newer("1.0.1-beta.1", "1.0.0"));
+        assert!(!version_newer("1.0.0+build.5", "1.0.0"));
     }
 }
