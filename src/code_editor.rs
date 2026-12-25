@@ -1846,9 +1846,7 @@ pub fn show(ui: &mut Ui<'_>, editor: &mut CodeEditor, syntax: Syntax, placeholde
             }
         }
     }
-    if !response.focused() || editor.selection_range().is_some() {
-        editor.completion = None;
-    } else if dismiss_completion {
+    if !response.focused() || editor.selection_range().is_some() || dismiss_completion {
         editor.completion = None;
     } else if typed || refresh_completion {
         editor.update_completion(syntax);

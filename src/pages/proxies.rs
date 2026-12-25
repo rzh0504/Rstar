@@ -79,12 +79,10 @@ fn group_delay(
                     Delay::Untested => {}
                 }
             }
-            let delay = if measured > 0 {
-                Delay::Ms(((total + measured / 2) / measured) as u32)
-            } else if timeout {
-                Delay::Timeout
-            } else {
-                Delay::Untested
+            let delay = match (total + measured / 2).checked_div(measured) {
+                Some(avg) => Delay::Ms(avg as u32),
+                None if timeout => Delay::Timeout,
+                None => Delay::Untested,
             };
             Some((delay, testing))
         }
