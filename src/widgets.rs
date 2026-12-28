@@ -139,7 +139,10 @@ pub fn settings_group(ui: &mut Ui<'_>, title: &str, rows: impl FnOnce(&mut Ui<'_
     let t = ui.theme();
     let (bg, _, _) = group_colors(&t);
     ui.column().w_fill().gap(8.0).children(|ui| {
-        ui.text(title).text_sm().muted().font_medium();
+        ui.text(title)
+            .text_sm()
+            .font_semibold()
+            .text_color(t.muted_foreground);
         let group = Style::column()
             .w_fill()
             .p(GROUP_PAD)
@@ -509,22 +512,18 @@ impl Widget for SchemeTile {
             let thumb = Rect::new(4.0, 4.0, TILE_W - 8.0, 64.0);
             let radius = 7.0;
 
-            if selected_t > 0.001 || hover_t > 0.001 {
-                let ring_t = (selected_t + (1.0 - selected_t) * hover_t).clamp(0.0, 1.0);
-                if selected_t > 0.001 {
-                    p.rounded(thumb.inset(-3.0, -3.0), radius + 3.0, accent.alpha(selected_t));
-                }
-                if selected_t < 0.999 && hover_t > 0.001 {
-                    p.rounded(
-                        thumb.inset(-3.0, -3.0),
-                        radius + 3.0,
-                        t.foreground.alpha(0.28 * hover_t * (1.0 - selected_t)),
-                    );
-                }
-                p.rounded(
-                    thumb.inset(-1.0, -1.0),
-                    radius + 1.0,
-                    t.background.alpha(ring_t),
+            if selected_t > 0.001 {
+                let mut ring = Path::new();
+                ring.rounded_rect(thumb.inset(-2.0, -2.0), radius + 2.0);
+                p.stroke_path(&ring, StrokeStyle::new(2.0), accent.alpha(selected_t));
+            }
+            if selected_t < 0.999 && hover_t > 0.001 {
+                let mut ring = Path::new();
+                ring.rounded_rect(thumb.inset(-2.0, -2.0), radius + 2.0);
+                p.stroke_path(
+                    &ring,
+                    StrokeStyle::new(1.5),
+                    t.foreground.alpha(0.25 * hover_t * (1.0 - selected_t)),
                 );
             }
 
@@ -532,76 +531,74 @@ impl Widget for SchemeTile {
             let card = Color::hex(s.card);
             let text = Color::hex(s.text);
             let muted = Color::hex(s.text_muted);
-            let accent = Color::hex(s.accent_line);
-            let warning = Color::hex(s.warning);
+            let accent = Color::hex(s.accent);
+            let success = Color::hex(s.added);
             let ink = if s.dark { Color::hex(0xffffff) } else { Color::hex(0x000000) };
-            let selected_row = card.mix(Color::hex(s.accent), if s.dark { 0.34 } else { 0.16 });
+            let selected_row = card.mix(accent, if s.dark { 0.34 } else { 0.16 });
+            let tile_bg = card.mix(ink, if s.dark { 0.07 } else { 0.045 });
 
             p.rounded(thumb, radius, frame);
 
             let (x, y, w, h) = (thumb.x, thumb.y, thumb.w, thumb.h);
-            for i in 0..3 {
-                let d = 2.2;
-                p.rounded(
-                    Rect::new(x + 6.0 + i as f32 * 4.2, y + 5.0, d, d),
-                    d / 2.0,
-                    ink.alpha(0.35),
-                );
-            }
+            p.rounded(Rect::new(x + 6.0, y + 3.0, 4.5, 4.5), 1.2, accent);
+            p.rounded(Rect::new(x + 13.0, y + 4.5, 14.0, 2.0), 1.0, text.alpha(0.65));
 
-            let side = Rect::new(x + 5.0, y + 13.0, 28.0, h - 18.0);
-            p.rounded(side, 3.0, card);
-            let row = |p: &mut Painter<'_>, ry: f32, rw: f32, c: Color| {
-                p.rounded(Rect::new(side.x + 4.0, ry, rw, 2.4), 1.2, c);
-            };
-            row(p, side.y + 5.0, 16.0, muted.alpha(0.75));
-            row(p, side.y + 11.0, 12.0, muted.alpha(0.75));
+            let side = Rect::new(x + 5.0, y + 11.0, 27.0, h - 16.0);
+            p.rounded(side, 3.5, card);
+            p.rounded(Rect::new(side.x + 4.5, side.y + 5.0, 9.0, 1.8), 0.9, muted.alpha(0.45));
+            p.rounded(Rect::new(side.x + 4.5, side.y + 10.5, 13.0, 2.2), 1.1, muted.alpha(0.7));
             p.rounded(
-                Rect::new(side.x + 2.5, side.y + 16.5, side.w - 5.0, 7.0),
+                Rect::new(side.x + 2.5, side.y + 15.5, side.w - 5.0, 7.0),
                 2.0,
                 selected_row,
             );
-            row(p, side.y + 19.5, 15.0, text.alpha(0.9));
-            row(p, side.y + 28.0, 17.0, muted.alpha(0.6));
-            row(p, side.y + 34.0, 11.0, muted.alpha(0.6));
+            p.rounded(Rect::new(side.x + 4.5, side.y + 17.8, 13.0, 2.4), 1.2, text.alpha(0.92));
+            p.rounded(Rect::new(side.x + 4.5, side.y + 26.5, 12.0, 2.2), 1.1, muted.alpha(0.7));
+            p.rounded(Rect::new(side.x + 4.5, side.y + 32.5, 15.0, 2.2), 1.1, muted.alpha(0.6));
+            p.rounded(
+                Rect::new(side.x + 4.5, side.bottom() - 5.5, 2.5, 2.5),
+                1.25,
+                success,
+            );
 
             let main = Rect::new(
-                side.right() + 4.0,
-                y + 13.0,
-                x + w - 5.0 - (side.right() + 4.0),
-                h - 18.0,
+                side.right() + 5.0,
+                y + 11.0,
+                x + w - 5.0 - (side.right() + 5.0),
+                h - 16.0,
             );
-            p.rounded(main, 3.0, card);
-            let chart_x = main.x + 4.0;
-            let chart_w = (main.w - 8.0).max(1.0);
-            p.rounded(Rect::new(chart_x, main.y + 4.5, 16.0, 2.4), 1.2, accent);
+            p.rounded(main, 3.5, card);
+            p.rounded(Rect::new(main.x + 5.0, main.y + 4.5, 13.0, 2.4), 1.2, text.alpha(0.85));
             p.rounded(
-                Rect::new(chart_x + chart_w - 12.0, main.y + 4.5, 12.0, 2.4),
-                1.2,
-                muted.alpha(0.5),
+                Rect::new(main.right() - 14.0, main.y + 3.5, 9.0, 4.5),
+                1.5,
+                accent,
             );
 
-            let base_y = main.y + main.h - 8.5;
-            let pts_a: [(f32, f32); 6] = [
-                (chart_x, base_y - 3.0),
-                (chart_x + chart_w * 0.2, base_y - 7.0),
-                (chart_x + chart_w * 0.4, base_y - 4.0),
-                (chart_x + chart_w * 0.6, base_y - 10.0),
-                (chart_x + chart_w * 0.8, base_y - 6.0),
-                (chart_x + chart_w, base_y - 12.0),
-            ];
-            for pair in pts_a.windows(2) {
-                p.line(pair[0], pair[1], 1.6, accent);
+            let stat_w = (main.w - 17.5) / 4.0;
+            for i in 0..4 {
+                let sx = main.x + 5.0 + i as f32 * (stat_w + 2.5);
+                let sy = main.y + 11.0;
+                p.rounded(Rect::new(sx, sy, stat_w, 10.0), 1.8, tile_bg);
+                p.rounded(Rect::new(sx + 2.5, sy + 2.0, stat_w - 5.0, 1.3), 0.65, muted.alpha(0.6));
+                p.rounded(Rect::new(sx + 2.5, sy + 4.8, 6.5, 1.8), 0.9, text.alpha(0.8));
             }
-            let pts_b: [(f32, f32); 5] = [
-                (chart_x, base_y + 3.0),
-                (chart_x + chart_w * 0.25, base_y + 1.5),
-                (chart_x + chart_w * 0.5, base_y + 4.0),
-                (chart_x + chart_w * 0.75, base_y + 2.0),
-                (chart_x + chart_w, base_y + 5.0),
-            ];
-            for pair in pts_b.windows(2) {
-                p.line(pair[0], pair[1], 1.3, warning.alpha(0.85));
+
+            let tile_w = (main.w - 13.0) / 2.0;
+            for row in 0..2 {
+                for col in 0..2 {
+                    let tx = main.x + 5.0 + col as f32 * (tile_w + 3.0);
+                    let ty = main.y + 24.5 + row as f32 * 10.5;
+                    let is_sel = row == 0 && col == 0;
+                    let bg = if is_sel {
+                        tile_bg.mix(accent, if s.dark { 0.42 } else { 0.24 })
+                    } else {
+                        tile_bg
+                    };
+                    p.rounded(Rect::new(tx, ty, tile_w, 7.5), 1.8, bg);
+                    p.rounded(Rect::new(tx + 2.5, ty + 2.6, 12.0, 1.8), 0.9, text.alpha(0.75));
+                    p.rounded(Rect::new(tx + tile_w - 6.5, ty + 2.8, 4.0, 1.5), 0.75, success);
+                }
             }
 
             let label_size = 12.0 * p.theme().font_size / 14.0;
