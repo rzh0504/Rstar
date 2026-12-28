@@ -35,46 +35,44 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 .gap(12.0)
                 .items_stretch()
                 .children(|ui| {
-                    widgets::card_flat(ui, None, |ui| {
-                        ui.text("核心状态").text_sm().muted();
-                        ui.row().items_center().gap(8.0).children(|ui| {
-                            widgets::status_dot(ui, status_color, 9.0);
-                            ui.text(if running { "运行中" } else { "已停止" })
-                                .text_size(20.0)
-                                .font_semibold();
-                        });
-                        ui.text(&state_line).text_sm().muted();
-                    });
-                    widgets::card_flat(ui, None, |ui| {
-                        ui.text("活跃连接").text_sm().muted();
+                    stat_card(
+                        ui,
+                        "核心状态",
+                        Some(&state_line),
+                        |ui| {
+                            ui.row().items_center().gap(8.0).children(|ui| {
+                                widgets::status_dot(ui, status_color, 8.5);
+                                ui.text(if running { "运行中" } else { "已停止" })
+                                    .text_size(21.0)
+                                    .font_semibold();
+                            });
+                        },
+                    );
+                    stat_card(ui, "活跃连接", None, |ui| {
                         ui.text(format!("{total_conns}"))
-                            .text_size(20.0)
+                            .text_size(21.0)
                             .font_semibold()
                             .tabular_nums(true);
                     });
-                    widgets::card_flat(ui, None, |ui| {
-                        ui.text("今日流量").text_sm().muted();
+                    let today_sub = format!(
+                        "↓ {} · ↑ {}",
+                        fmt_traffic(today_down),
+                        fmt_traffic(today_up)
+                    );
+                    stat_card(ui, "今日流量", Some(&today_sub), |ui| {
                         ui.text(fmt_traffic(today_total))
-                            .text_size(20.0)
+                            .text_size(21.0)
                             .font_semibold()
                             .tabular_nums(true);
-                        ui.text(format!(
-                            "↓ {} · ↑ {}",
-                            fmt_traffic(today_down),
-                            fmt_traffic(today_up)
-                        ))
-                        .text_sm()
-                        .muted();
                     });
-                    widgets::card_flat(ui, None, |ui| {
-                        ui.text("内核内存").text_sm().muted();
+                    stat_card(ui, "内核内存", None, |ui| {
                         let memory_text = if running {
                             format!("{memory:.1} MB")
                         } else {
                             "—".to_string()
                         };
                         ui.text(memory_text)
-                            .text_size(20.0)
+                            .text_size(21.0)
                             .font_semibold()
                             .tabular_nums(true);
                     });
@@ -83,15 +81,40 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             ui.row()
                 .w_fill()
                 .gap(16.0)
-                .items_start()
+                .items_stretch()
                 .children(|ui| {
                     ui.column().w_fill().children(|ui| {
                         mode_card(app, ui);
                     });
-                    ui.column().w(304.0).children(|ui| {
+                    ui.column().w_fill().children(|ui| {
                         node_card(app, ui);
                     });
                 });
+        });
+    });
+}
+
+fn stat_card(
+    ui: &mut Ui<'_>,
+    label: &str,
+    subline: Option<&str>,
+    value: impl FnOnce(&mut Ui<'_>),
+) {
+    let t = ui.theme();
+    let style = cpui::Style::column()
+        .w_fill()
+        .h(104.0)
+        .p(t.spacing * 2.0)
+        .bg(widgets::soft_bg(&t))
+        .rounded(t.radius_lg + 2.0);
+    ui.container(style).children(|ui| {
+        ui.column().w_fill().h_fill().gap(5.0).children(|ui| {
+            ui.text(label).text_sm().muted();
+            value(ui);
+            if let Some(subline) = subline {
+                ui.spacer();
+                ui.text(subline).text_sm().muted().tabular_nums(true).truncate();
+            }
         });
     });
 }
@@ -189,6 +212,7 @@ fn node_card(app: &mut Rstar, ui: &mut Ui<'_>) {
                 .items_center()
                 .justify_between()
                 .gap(12.0)
+                .py(4.0)
                 .children(|ui| {
                     ui.column().gap(3.0).children(|ui| {
                         ui.text(&group.name).text_sm().muted();
