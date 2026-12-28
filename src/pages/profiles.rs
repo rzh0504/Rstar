@@ -56,7 +56,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 if ui
                     .button("更新全部")
                     .icon(IconName::Refresh)
-                    .outline()
                     .loading(any_updating)
                     .disabled(!any_updatable)
                     .clicked()
@@ -66,7 +65,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 if ui
                     .button("导入本地")
                     .icon(IconName::FolderOpen)
-                    .outline()
                     .clicked()
                 {
                     open_local = true;

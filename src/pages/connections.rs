@@ -46,7 +46,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 if ui
                     .button("关闭全部")
                     .icon(IconName::Ban)
-                    .outline()
                     .disabled(active_len == 0)
                     .clicked()
                 {
@@ -63,7 +62,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 .w(240.0);
             let view_changed = ui
                 .segmented(&mut view)
-                .small()
                 .aria_label("连接视图")
                 .children(|group| {
                     group.item(ConnView::Active, "活动");
@@ -74,7 +72,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 app.conn_ui.selected = None;
             }
             ui.segmented(&mut app.conn_ui.net)
-                .small()
                 .aria_label("网络类型")
                 .children(|group| {
                     group.item(NetFilter::All, "全部");

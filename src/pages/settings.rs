@@ -142,7 +142,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 .text_sm()
                                 .muted()
                                 .tabular_nums(true);
-                            if ui.button("编辑").outline().small().clicked() {
+                            if ui.button("编辑").small().clicked() {
                                 app.settings_ui.bypass_draft = Some(entries.join("\n"));
                                 ui.open_dialog("proxy_bypass");
                             }
@@ -203,7 +203,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             if ui
                                 .button("打开登录页")
                                 .icon(IconName::ExternalLink)
-                                .outline()
                                 .small()
                                 .clicked()
                             {
@@ -335,7 +334,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         let tcp = ui
                             .text_input(&mut ts.inbound_tcp)
                             .mono()
-                            .small()
                             .w(120.0)
                             .placeholder("TCP")
                             .aria_label("Tailscale 入站 TCP 端口")
@@ -343,7 +341,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         let udp = ui
                             .text_input(&mut ts.inbound_udp)
                             .mono()
-                            .small()
                             .w(120.0)
                             .placeholder("UDP")
                             .aria_label("Tailscale 入站 UDP 端口")
@@ -382,7 +379,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         if ui
                             .button("重启内核")
                             .icon(IconName::Refresh)
-                            .outline()
                             .small()
                             .clicked()
                         {
@@ -466,7 +462,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     if ui
                         .button("打开日志")
                         .icon(IconName::Terminal)
-                        .outline()
                         .small()
                         .clicked()
                     {
@@ -541,7 +536,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         ui.spacer();
                         if ui
                             .button("检查更新")
-                            .outline()
                             .small()
                             .loading(app.update_checking)
                             .disabled(app.update_checking)

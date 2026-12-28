@@ -377,8 +377,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     |ui| {
                         if ui
                             .button("测速全部")
-                            .icon(IconName::Refresh)
-                            .ghost()
+                            .icon(IconName::Zap)
                             .loading(any_testing)
                             .disabled(app.core.groups.is_empty())
                             .clicked()

@@ -16,18 +16,17 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             if ui
                 .button("日志目录")
                 .icon(IconName::FolderOpen)
-                .outline()
+                .ghost()
                 .clicked()
             {
                 open_dir = true;
             }
             ui.toggle(&mut app.log_ui.reverse, "倒序")
-                .icon(IconName::Sort)
-                .outline();
+                .icon(IconName::Sort);
             if ui
                 .button("清空日志")
                 .icon(IconName::Trash)
-                .outline()
+                .ghost()
                 .clicked()
             {
                 app.core.logs.clear();
@@ -40,7 +39,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 .clearable()
                 .w(280.0);
             ui.segmented(&mut app.log_ui.level)
-                .small()
                 .aria_label("日志级别")
                 .children(|group| {
                     group.item(LevelFilter::All, "全部");

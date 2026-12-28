@@ -20,7 +20,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 if ui
                     .button("更新")
                     .icon(IconName::Refresh)
-                    .outline()
                     .clicked()
                 {
                     app.core.reload();
