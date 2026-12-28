@@ -94,6 +94,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     |ui| {
                         let resp = ui
                             .number_input(&mut port, 1024u32..=65535)
+                            .no_steppers()
                             .w(116.0)
                             .aria_label("混合端口")
                             .response();
@@ -427,6 +428,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                     &mut limit,
                                     crate::app::MIN_MEMORY_LIMIT..=crate::app::MAX_MEMORY_LIMIT,
                                 )
+                                .no_steppers()
                                 .w(116.0)
                                 .aria_label("内存上限")
                                 .disabled(!watchdog_on)
