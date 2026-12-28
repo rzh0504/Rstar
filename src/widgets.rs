@@ -12,6 +12,16 @@ pub fn soft_bg(t: &Theme) -> Color {
     group_colors(t).0
 }
 
+/// Container fill for proxy group cards: slightly recessed in dark themes so the
+/// `t.muted` node tiles read clearly on top of it.
+pub fn group_surface(t: &Theme) -> Color {
+    if t.is_dark() {
+        t.background.mix(t.muted, 0.12)
+    } else {
+        soft_bg(t)
+    }
+}
+
 /// A flat card: borderless block fill, optionally tinted with `fill` instead of the default.
 pub fn card_flat(
     ui: &mut Ui<'_>,
@@ -418,8 +428,8 @@ impl Widget for NodeTile<'_> {
             let badge_pad = 4.0 * scale;
             let badge_gap = 4.0 * scale;
             let badge_y = h - 9.0 * scale - badge_h;
-            let badge_text = t.foreground.alpha(0.86 - 0.04 * (1.0 - selected_t));
-            let badge_border = t.foreground.alpha(0.30 + 0.10 * selected_t);
+            let badge_text = t.foreground.alpha(0.68 + 0.18 * selected_t);
+            let badge_border = t.foreground.alpha(0.18 + 0.08 * selected_t);
             let badge_text_y = badge_y + (badge_h - 12.0 * scale) / 2.0;
             let mut x = pad;
             for tag in std::iter::once(proto).chain(tags.iter().copied()) {

@@ -193,7 +193,7 @@ fn group_header(
                         .text_color(params.accent);
                 });
             }
-            ui.column().w_fill().gap(5.0).children(|ui| {
+            ui.column().w_fill().gap(3.0).children(|ui| {
                 ui.text(&group.name).font_semibold().text_size(15.0).truncate();
                 if let Some(name) = current {
                     ui.text(name).text_sm().muted().truncate();
@@ -428,8 +428,9 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     );
 
                     let mut header_rect: Option<Rect> = None;
+                    let group_bg = widgets::group_surface(&t);
                     let card = ui.key(group.name.as_str(), |ui| {
-                        widgets::card_flat(ui, None, |ui| {
+                        widgets::card_flat(ui, Some(group_bg), |ui| {
                             let header = group_header(
                                 ui,
                                 gi,
@@ -578,14 +579,16 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     let icon = app.group_icons.bitmap(&group.icon);
                     let left = geom.card.x - area.x;
                     let top = pinned_y - area.y;
+                    let radius = t.radius_lg + 2.0;
                     let style = Style::column()
                         .w(geom.card.w)
                         .absolute()
                         .left(left)
                         .top(top)
                         .p(pad)
-                        .bg(widgets::soft_bg(&t))
-                        .rounded(t.radius_lg + 2.0);
+                        .bg(widgets::group_surface(&t))
+                        .rounded_tl(radius)
+                        .rounded_tr(radius);
                     ui.container(style).children_with_response(|ui| {
                         group_header(
                             ui,
@@ -602,6 +605,15 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             &mut events,
                         );
                     });
+                    ui.container(
+                        Style::row()
+                            .w(geom.card.w)
+                            .h(1.0)
+                            .absolute()
+                            .left(left)
+                            .top(top + bar_h - 1.0)
+                            .bg(t.border),
+                    );
                 }
             }
         }
