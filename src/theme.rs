@@ -190,7 +190,7 @@ pub fn cpui_theme(s: &Scheme, font_size: f32) -> Theme {
         muted: card.mix(ink, if dark { 0.075 } else { 0.06 }),
         muted_foreground: muted_fg,
         border: card.mix(ink, if dark { 0.08 } else { 0.10 }),
-        border_strong: card.mix(ink, if dark { 0.20 } else { 0.22 }),
+        border_strong: card.mix(ink, if dark { 0.16 } else { 0.18 }),
         secondary: popup.mix(ink, if dark { 0.11 } else { 0.07 }),
         secondary_foreground: text,
         switch_thumb_off: WHITE,
@@ -205,8 +205,8 @@ pub fn cpui_theme(s: &Scheme, font_size: f32) -> Theme {
         selection: Color::hex(s.selection),
         shadow: BLACK.alpha(if dark { 0.45 } else { 0.14 }),
         scrim: BLACK.alpha(if dark { 0.5 } else { 0.26 }),
-        tooltip: text,
-        tooltip_foreground: card,
+        tooltip: if dark { popup.mix(WHITE, 0.14) } else { text },
+        tooltip_foreground: if dark { text } else { card },
         ..base
     };
     let mut theme = theme
