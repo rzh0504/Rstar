@@ -152,13 +152,12 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
                             ui.row().gap(8.0).items_center().children(|ui| {
                                 if ui
                                     .button("格式化")
-                                    .outline()
                                     .tooltip(format_tip.clone())
                                     .clicked()
                                 {
                                     do_format = true;
                                 }
-                                if ui.button("取消").outline().clicked() {
+                                if ui.button("取消").clicked() {
                                     cancel = true;
                                 }
                                 let modified = state.modified();
