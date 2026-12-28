@@ -510,6 +510,30 @@ pub fn fmt_bytes(n: u64) -> String {
     }
 }
 
+/// Formats a subscription traffic quota compactly (e.g. `186 GB`, `1 TB`, `1.5 TB`).
+pub fn fmt_quota(bytes: u64) -> String {
+    fn trim_decimal(text: String) -> String {
+        if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            text
+        }
+    }
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    const TIB: f64 = GIB * 1024.0;
+    let b = bytes as f64;
+    if b >= TIB {
+        format!("{} TB", trim_decimal(format!("{:.2}", b / TIB)))
+    } else if b >= GIB {
+        format!("{} GB", trim_decimal(format!("{:.1}", b / GIB)))
+    } else if b >= MIB {
+        format!("{:.0} MB", b / MIB)
+    } else {
+        fmt_bytes(bytes)
+    }
+}
+
 /// Formats a size in MB.
 pub fn fmt_traffic(mb: f64) -> String {
     if mb >= 1024.0 {
@@ -533,6 +557,18 @@ pub fn fmt_duration(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formats_subscription_quota_units() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(fmt_quota(0), "0 B");
+        assert_eq!(fmt_quota(512), "512 B");
+        assert_eq!(fmt_quota(512 * 1024 * 1024), "512 MB");
+        assert_eq!(fmt_quota(186 * GIB), "186 GB");
+        assert_eq!(fmt_quota(GIB * 5 / 2), "2.5 GB");
+        assert_eq!(fmt_quota(1024 * GIB), "1 TB");
+        assert_eq!(fmt_quota(1536 * GIB), "1.5 TB");
+    }
 
     #[test]
     fn parses_api_timestamps() {

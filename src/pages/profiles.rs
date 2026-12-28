@@ -1,7 +1,7 @@
-use cpui::{FileDialog, FileDialogOutcome, IconName, Rect, Ui};
+use cpui::{CursorIcon, FileDialog, FileDialogOutcome, IconName, Rect, Style, Ui};
 
 use crate::app::{EditorKind, ProfileEditState, Rstar};
-use crate::model::{fmt_ago, fmt_bytes};
+use crate::model::{fmt_ago, fmt_quota};
 use crate::widgets;
 
 #[derive(Clone, Copy)]
@@ -110,10 +110,19 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     let updating = profile.updating;
                     ui.key(profile.id, |ui| {
                         let tint = if t.is_dark() { 0.32 } else { 0.15 };
-                        let card = widgets::card_flat(
-                            ui,
-                            active.then(|| widgets::soft_bg(&t).mix(t.accent, tint)),
-                            |ui| {
+                        let base = widgets::soft_bg(&t);
+                        let fill = if active { base.mix(t.accent, tint) } else { base };
+                        let style = Style::column()
+                            .w_fill()
+                            .p(t.spacing * 2.0)
+                            .gap(t.spacing * 1.5)
+                            .bg(fill)
+                            .rounded(t.radius_lg + 2.0);
+                        let hover_fill = if active { fill } else { t.muted };
+                        let card = ui
+                            .container(style)
+                            .hover(|s| s.bg(hover_fill))
+                            .children_with_response(|ui| {
                                 ui.row().w_fill().items_center().gap(8.0).children(|ui| {
                                     ui.text(&profile.name)
                                         .font_semibold()
@@ -152,7 +161,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         if profile.has_usage {
                                             ui.text(format!(
                                                 "已用 {}",
-                                                fmt_bytes(profile.used_bytes)
+                                                fmt_quota(profile.used_bytes)
                                             ))
                                             .text_sm()
                                             .muted();
@@ -164,7 +173,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         } else {
                                             ui.text(format!(
                                                 "共 {}",
-                                                fmt_bytes(profile.total_bytes)
+                                                fmt_quota(profile.total_bytes)
                                             ))
                                             .text_sm()
                                             .muted();
@@ -180,7 +189,13 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                     }
                                 });
                             },
-                        );
+                        ).1;
+                        if !active && card.hovered() {
+                            ui.set_cursor(CursorIcon::Pointer);
+                        }
+                        if !active && card.clicked() {
+                            action = Some(ProfileAction::Activate(profile.id));
+                        }
                         ui.drag_source(&card, || DragProfile(profile.id));
                         let mut target = ui.drop_target::<DragProfile>(&card);
                         let after = target.pointer_relative().is_some_and(|(rx, _)| rx >= 0.5);
