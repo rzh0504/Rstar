@@ -370,7 +370,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     "内核版本",
                     Some("Concord，由 Rust 编写的代理内核"),
                     |ui| {
-                        ui.badge(version);
+                        widgets::tag(ui, version, widgets::TagTone::Neutral);
                     },
                 );
                 widgets::row_divider(ui);

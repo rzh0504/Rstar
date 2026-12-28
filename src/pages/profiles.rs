@@ -139,10 +139,10 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 });
                                 ui.row().w_fill().items_center().gap(6.0).children(|ui| {
                                     if active {
-                                        ui.badge("使用中").primary();
+                                        widgets::tag(ui, "使用中", widgets::TagTone::SolidAccent);
                                     }
                                     if profile.has_override {
-                                        ui.badge("覆写");
+                                        widgets::tag(ui, "覆写", widgets::TagTone::Neutral);
                                     }
                                     ui.spacer();
                                     ui.text(format!("更新于 {}", fmt_ago(profile.updated_secs)))

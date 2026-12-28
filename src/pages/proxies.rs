@@ -200,7 +200,7 @@ fn group_header(
                 }
             });
             ui.row().items_center().gap(6.0).children(|ui| {
-                ui.badge(group.kind.label());
+                widgets::tag(ui, group.kind.label(), widgets::TagTone::Neutral);
                 if ui
                     .button("")
                     .icon(IconName::MapPin)
@@ -252,7 +252,7 @@ fn group_header(
                 {
                     events.hide = Some(gi);
                 }
-                ui.badge(group.nodes.len().to_string()).primary();
+                widgets::tag(ui, group.nodes.len(), widgets::TagTone::Neutral);
                 let chevron = if params.open {
                     IconName::ChevronDown
                 } else {

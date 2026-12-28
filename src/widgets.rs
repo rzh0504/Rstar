@@ -44,6 +44,45 @@ pub fn status_dot(ui: &mut Ui<'_>, color: Color, size: f32) -> Response {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TagTone {
+    Neutral,
+    SolidAccent,
+}
+
+/// A small rounded tag with a calm fill, an alternative to pill-shaped badges.
+pub fn tag(ui: &mut Ui<'_>, text: impl std::fmt::Display, tone: TagTone) -> Response {
+    let t = ui.theme();
+    let (bg, fg) = match tone {
+        TagTone::Neutral => {
+            let ink = if t.is_dark() {
+                Color::hex(0xffffff)
+            } else {
+                Color::hex(0x000000)
+            };
+            (ink.alpha(if t.is_dark() { 0.08 } else { 0.055 }), t.foreground.alpha(0.78))
+        }
+        TagTone::SolidAccent => (t.accent, t.accent_foreground),
+    };
+    let size = t.font_size_sm;
+    let style = Style::row()
+        .h((size + 8.0).round())
+        .px(6.0)
+        .items_center()
+        .justify_center()
+        .bg(bg)
+        .rounded(t.radius_sm + 1.0);
+    ui.container(style)
+        .children_with_response(|ui| {
+            ui.text(text)
+                .text_size(size)
+                .font_medium()
+                .tabular_nums(true)
+                .text_color(fg);
+        })
+        .1
+}
+
 pub fn page_header(
     ui: &mut Ui<'_>,
     title: &str,
