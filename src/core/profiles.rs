@@ -1,9 +1,11 @@
 //! Local profiles (Clash YAML configs), subscription downloads and core config assembly.
 
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rquickjs::{CatchResultExt, Context, Runtime};
@@ -70,6 +72,25 @@ pub struct TailscaleConfig {
     pub dialer_proxy: String,
     pub inbound_tcp: String,
     pub inbound_udp: String,
+}
+
+pub fn validate_tailscale_config(config: &TailscaleConfig) -> Result<(), String> {
+    let url = config.control_url.trim();
+    let is_http = url
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"http://"));
+    let is_https = url
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"));
+    if !url.is_empty() && !is_http && !is_https {
+        return Err("Tailscale 控制服务器需以 http:// 或 https:// 开头".into());
+    }
+    if config.enabled && is_http && !config.auth_key.trim().is_empty() {
+        return Err("配置了 Tailscale 密钥时，控制服务器必须使用 HTTPS".into());
+    }
+    Ok(())
 }
 
 /// Settings injected into the profile YAML each time the core config is written.
@@ -229,7 +250,8 @@ pub fn move_profile(profiles: &mut Vec<Profile>, id: u64, target_id: u64, after:
 }
 
 /// Builds the core config YAML: the profile with Rstar-managed top-level keys injected.
-pub fn build_core_config(profile_yaml: &str, cfg: &RuntimeConfig) -> String {
+pub fn build_core_config(profile_yaml: &str, cfg: &RuntimeConfig) -> Result<String, String> {
+    validate_tailscale_config(&cfg.tailscale)?;
     let tun = managed_tun_block(profile_yaml, cfg.tun);
     let managed = [
         ("mixed-port", cfg.mixed_port.to_string()),
@@ -252,7 +274,7 @@ pub fn build_core_config(profile_yaml: &str, cfg: &RuntimeConfig) -> String {
         ("tun", tun),
         ("mesh", managed_mesh_block(&cfg.tailscale)),
     ];
-    inject_managed(profile_yaml, &managed)
+    Ok(inject_managed(profile_yaml, &managed))
 }
 
 fn managed_tun_block(yaml: &str, enabled: bool) -> String {
@@ -385,7 +407,7 @@ pub fn build_core_config_with(
     cfg: &RuntimeConfig,
 ) -> Result<String, String> {
     let prepared = prepare_profile_yaml(profile_yaml, override_yaml, script)?;
-    Ok(build_core_config(&prepared, cfg))
+    build_core_config(&prepared, cfg)
 }
 
 const SCRIPT_TIMEOUT: Duration = Duration::from_millis(2000);
@@ -650,20 +672,87 @@ pub struct Download {
 }
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
+const MAX_SUBSCRIPTION_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SUBSCRIPTION_HEADER_BYTES: u64 = 64 * 1024;
 
 /// Downloads a subscription with the system `curl`, reading the Clash-style metadata headers.
 pub fn download(url: &str, tmp_dir: &Path) -> Result<Download, String> {
+    download_with_limits(
+        url,
+        tmp_dir,
+        MAX_SUBSCRIPTION_HEADER_BYTES,
+        MAX_SUBSCRIPTION_BYTES,
+    )
+}
+
+fn download_with_limits(
+    url: &str,
+    tmp_dir: &Path,
+    max_headers: u64,
+    max_body: u64,
+) -> Result<Download, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("订阅链接需以 http:// 或 https:// 开头".into());
     }
-    let _ = fs::create_dir_all(tmp_dir);
+    let url_config = curl_url_config(url)?;
+    fs::create_dir_all(tmp_dir).map_err(|e| format!("创建下载目录失败：{e}"))?;
     let stamp = format!(
         "{}-{}",
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     );
     let hdr = tmp_dir.join(format!("dl-{stamp}.hdr"));
-    let body_path = tmp_dir.join(format!("dl-{stamp}.body"));
+    let mut cmd = subscription_curl_command(url, &hdr);
+    quiet(&mut cmd);
+    let outcome = (|| {
+        let (status, output, stderr) =
+            run_bounded_curl(&mut cmd, &url_config, &hdr, max_headers, max_body)?;
+        if !status.success() {
+            let message = crate::model::redact_links(String::from_utf8_lossy(&stderr).trim());
+            return Err(if message.is_empty() {
+                "下载订阅失败".into()
+            } else {
+                format!("下载订阅失败：{message}")
+            });
+        }
+        let (body_bytes, code) = split_curl_status(&output)?;
+        if body_bytes.len() as u64 > max_body {
+            return Err("订阅响应超过大小限制".into());
+        }
+        if !code.starts_with('2') {
+            return Err(format!("下载订阅失败：HTTP {code}"));
+        }
+        let headers = fs::read_to_string(&hdr).map_err(|e| format!("读取订阅响应头失败：{e}"))?;
+        let body = String::from_utf8_lossy(body_bytes)
+            .trim_start_matches('\u{feff}')
+            .to_string();
+        if body.trim().is_empty() {
+            return Err("订阅内容为空".into());
+        }
+        let (name, used_bytes, total_bytes, has_usage, interval_hours) =
+            parse_download_headers(&headers);
+        Ok(Download {
+            body,
+            name,
+            used_bytes,
+            total_bytes,
+            has_usage,
+            interval_hours,
+        })
+    })();
+    let _ = fs::remove_file(&hdr);
+    outcome
+}
+
+fn curl_url_config(url: &str) -> Result<String, String> {
+    if url.bytes().any(|byte| byte.is_ascii_control()) {
+        return Err("订阅链接不能包含控制字符".into());
+    }
+    let escaped = url.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!("url = \"{escaped}\"\n"))
+}
+
+fn subscription_curl_command(url: &str, headers: &Path) -> Command {
     let mut cmd = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
     cmd.args([
         "-sS",
@@ -672,55 +761,144 @@ pub fn download(url: &str, tmp_dir: &Path) -> Result<Download, String> {
         "30",
         "--connect-timeout",
         "10",
+        "--limit-rate",
+        "1M",
         "-A",
         "clash.meta",
         "-D",
     ])
-    .arg(&hdr)
-    .arg("-o")
-    .arg(&body_path)
-    .arg("-w")
-    .arg("%{http_code}")
-    .arg("--proto")
-    .arg("=http,https")
+    .arg(headers)
+    .args(["-w", "\\nRSTAR_HTTP_STATUS:%{http_code}", "--proto", "=http,https"])
     .arg("--proto-redir")
-    .arg("=http,https")
-    .arg("--")
-    .arg(url)
-    .stdin(Stdio::null());
-    quiet(&mut cmd);
-    let output = cmd
-        .output()
+    .arg(redirect_protocols(url))
+    .args(["--config", "-"])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    cmd
+}
+
+fn redirect_protocols(url: &str) -> &'static str {
+    if url.starts_with("https://") {
+        "=https"
+    } else {
+        "=http,https"
+    }
+}
+
+fn run_bounded_curl(
+    cmd: &mut Command,
+    url_config: &str,
+    headers: &Path,
+    max_headers: u64,
+    max_body: u64,
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("无法运行 curl 下载订阅：{e}"))?;
-    let code = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let headers = fs::read_to_string(&hdr).unwrap_or_default();
-    let body_bytes = fs::read(&body_path).unwrap_or_default();
-    let _ = fs::remove_file(&hdr);
-    let _ = fs::remove_file(&body_path);
-    if !output.status.success() || !code.starts_with('2') {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(if code.is_empty() {
-            format!("下载订阅失败：{}", crate::model::redact_links(stderr.trim()))
-        } else {
-            format!("下载订阅失败：HTTP {code}")
-        });
+    let output_exceeded = Arc::new(AtomicBool::new(false));
+    let stdout = child.stdout.take().map(|stream| {
+        let exceeded = output_exceeded.clone();
+        std::thread::spawn(move || read_bounded(stream, max_body as usize + 64, exceeded))
+    });
+    let stderr = child.stderr.take().map(|mut stream| {
+        std::thread::spawn(move || {
+            let mut captured = Vec::with_capacity(4096);
+            let mut buffer = [0u8; 1024];
+            while let Ok(read) = stream.read(&mut buffer) {
+                if read == 0 {
+                    break;
+                }
+                let keep = read.min(4096usize.saturating_sub(captured.len()));
+                captured.extend_from_slice(&buffer[..keep]);
+            }
+            captured
+        })
+    });
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(error) = stdin.write_all(url_config.as_bytes())
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Some(stdout) = stdout {
+            let _ = stdout.join();
+        }
+        if let Some(stderr) = stderr {
+            let _ = stderr.join();
+        }
+        return Err(format!("准备订阅请求失败：{error}"));
     }
-    let body = String::from_utf8_lossy(&body_bytes)
-        .trim_start_matches('\u{feff}')
+
+    let exceeded_headers = loop {
+        if output_exceeded.load(Ordering::Relaxed) || file_exceeds(headers, max_headers) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break true;
+        }
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                break output_exceeded.load(Ordering::Relaxed) || file_exceeds(headers, max_headers)
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(stdout) = stdout {
+                    let _ = stdout.join();
+                }
+                if let Some(stderr) = stderr {
+                    let _ = stderr.join();
+                }
+                return Err(format!("等待订阅下载失败：{error}"));
+            }
+        }
+    };
+    let status = child
+        .wait()
+        .map_err(|e| format!("等待订阅下载失败：{e}"))?;
+    let output = stdout
+        .and_then(|thread| thread.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr
+        .and_then(|thread| thread.join().ok())
+        .unwrap_or_default();
+    if exceeded_headers || output_exceeded.load(Ordering::Relaxed) {
+        return Err("订阅响应超过大小限制".into());
+    }
+    Ok((status, output, stderr))
+}
+
+fn read_bounded(mut stream: impl Read, max_bytes: usize, exceeded: Arc<AtomicBool>) -> Vec<u8> {
+    let limit = max_bytes.saturating_add(1);
+    let mut captured = Vec::with_capacity(limit.min(64 * 1024));
+    let mut buffer = [0u8; 8192];
+    while let Ok(read) = stream.read(&mut buffer) {
+        if read == 0 {
+            break;
+        }
+        if captured.len().saturating_add(read) > limit {
+            exceeded.store(true, Ordering::Relaxed);
+        }
+        let keep = read.min(limit.saturating_sub(captured.len()));
+        captured.extend_from_slice(&buffer[..keep]);
+    }
+    captured
+}
+
+fn file_exceeds(path: &Path, max_bytes: u64) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| metadata.len() > max_bytes)
+}
+
+fn split_curl_status(output: &[u8]) -> Result<(&[u8], String), String> {
+    const MARKER: &[u8] = b"\nRSTAR_HTTP_STATUS:";
+    let Some(index) = output.windows(MARKER.len()).rposition(|window| window == MARKER) else {
+        return Err("下载订阅失败：缺少 HTTP 状态码".into());
+    };
+    let body = &output[..index];
+    let status = String::from_utf8_lossy(&output[index + MARKER.len()..])
+        .trim()
         .to_string();
-    if body.trim().is_empty() {
-        return Err("订阅内容为空".into());
-    }
-    let (name, used_bytes, total_bytes, has_usage, interval_hours) =
-        parse_download_headers(&headers);
-    Ok(Download {
-        body,
-        name,
-        used_bytes,
-        total_bytes,
-        has_usage,
-        interval_hours,
-    })
+    Ok((body, status))
 }
 
 fn parse_download_headers(text: &str) -> (Option<String>, u64, u64, bool, Option<u32>) {
@@ -917,6 +1095,51 @@ mod tests {
     }
 
     #[test]
+    fn tailscale_auth_key_requires_https_control_url() {
+        let mut config = TailscaleConfig {
+            enabled: true,
+            auth_key: "tskey-auth-secret".into(),
+            control_url: "http://control.example.com".into(),
+            ..TailscaleConfig::default()
+        };
+        assert!(validate_tailscale_config(&config).is_err());
+
+        config.control_url = "https://control.example.com".into();
+        assert!(validate_tailscale_config(&config).is_ok());
+        config.control_url = "http://control.example.com".into();
+        config.auth_key.clear();
+        assert!(validate_tailscale_config(&config).is_ok());
+        config.auth_key = "tskey-auth-secret".into();
+        config.enabled = false;
+        assert!(validate_tailscale_config(&config).is_ok());
+    }
+
+    #[test]
+    fn splits_curl_status_from_subscription_body() {
+        let output = b"yaml data\nRSTAR_HTTP_STATUS:200";
+        let (body, status) = split_curl_status(output).unwrap();
+        assert_eq!(body, b"yaml data");
+        assert_eq!(status, "200");
+    }
+
+    #[test]
+    fn subscription_curl_keeps_url_out_of_arguments_and_blocks_downgrade() {
+        let url = "https://example.com/sub?token=secret";
+        let headers = Path::new("headers.tmp");
+        let cmd = subscription_curl_command(url, headers);
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(!args.iter().any(|arg| arg.contains("secret")));
+        assert_eq!(redirect_protocols(url), "=https");
+        assert_eq!(redirect_protocols("http://example.com/sub"), "=http,https");
+        assert!(args.windows(2).any(|pair| pair == ["--config", "-"]));
+        assert!(curl_url_config(url).unwrap().contains(url));
+        assert!(curl_url_config("https://example.com/\nurl = \"http://evil\"").is_err());
+    }
+
+    #[test]
     fn injects_managed_keys_and_drops_profile_copies() {
         let yaml = "mixed-port: 1234\nproxies:\n  - name: a\n    type: ss\nallow-lan: true\n# keep me\nexternal-controller: 0.0.0.0:9090\nrules:\n  - MATCH,DIRECT\n";
         let cfg = RuntimeConfig {
@@ -931,7 +1154,7 @@ mod tests {
             tun: false,
             tailscale: TailscaleConfig::default(),
         };
-        let out = build_core_config(yaml, &cfg);
+        let out = build_core_config(yaml, &cfg).unwrap();
         assert!(out.starts_with("mixed-port: 7890\n"));
         assert!(out.contains("allow-lan: false\n"));
         assert!(out.contains("external-controller: 127.0.0.1:19090\n"));
@@ -962,7 +1185,7 @@ mod tests {
             tun: false,
             tailscale: TailscaleConfig::default(),
         };
-        let out = build_core_config(yaml, &cfg);
+        let out = build_core_config(yaml, &cfg).unwrap();
         assert!(out.contains("tun:\n  enable: false\n  stack: gvisor\n  auto-route: true\n"));
         assert!(!out.contains("enable: true"));
     }
@@ -982,7 +1205,7 @@ mod tests {
             tun: false,
             tailscale: TailscaleConfig::default(),
         };
-        let disabled = build_core_config(yaml, &cfg);
+        let disabled = build_core_config(yaml, &cfg).unwrap();
         assert!(disabled.contains("mesh:\n  tailscale:\n    enable: false\nproxies:\n"));
 
         cfg.tailscale = TailscaleConfig {
@@ -998,7 +1221,7 @@ mod tests {
             inbound_tcp: "7890, 7890 8080".into(),
             inbound_udp: "7891".into(),
         };
-        let enabled = build_core_config(yaml, &cfg);
+        let enabled = build_core_config(yaml, &cfg).unwrap();
         let value: Value = serde_saphyr::from_str(&enabled).unwrap();
         let ts = &value["mesh"]["tailscale"];
         assert_eq!(ts["enable"], true);
@@ -1115,6 +1338,67 @@ mod tests {
         assert_eq!(used, 0);
         assert_eq!(total, 0);
         assert!(!has_usage);
+    }
+
+    #[test]
+    fn rejects_subscription_body_over_limit() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+        if Command::new(curl).arg("--version").output().is_err() {
+            return;
+        }
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let response = b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n0123456789012345678901234567890123456789012345678901234567890123";
+                let _ = stream.write_all(response);
+            }
+        });
+        let tmp = std::env::temp_dir().join(format!("rstar-dl-limit-test-{}", std::process::id()));
+        let result = download_with_limits(&format!("http://{addr}/sub"), &tmp, 1024, 16);
+        let _ = handle.join();
+        let _ = fs::remove_dir_all(&tmp);
+        match result {
+            Err(error) => assert!(error.contains("大小限制"), "unexpected error: {error}"),
+            Ok(_) => panic!("oversized response was accepted"),
+        }
+    }
+
+    #[test]
+    fn rejects_subscription_headers_over_limit() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+        if Command::new(curl).arg("--version").output().is_err() {
+            return;
+        }
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nX-Large: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    "x".repeat(1024)
+                );
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        let tmp = std::env::temp_dir().join(format!("rstar-dl-header-limit-{}", std::process::id()));
+        let result = download_with_limits(&format!("http://{addr}/sub"), &tmp, 128, 1024);
+        let _ = handle.join();
+        let _ = fs::remove_dir_all(&tmp);
+        match result {
+            Err(error) => assert!(error.contains("大小限制"), "unexpected error: {error}"),
+            Ok(_) => panic!("oversized response headers were accepted"),
+        }
     }
 
     #[test]

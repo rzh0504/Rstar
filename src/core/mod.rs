@@ -309,6 +309,17 @@ impl Core {
         self.status.mixed_port = opts.mixed_port;
         self.status.allow_lan = opts.allow_lan;
         self.status.tun = opts.tun;
+        if let Err(error) = profiles::validate_tailscale_config(&opts.tailscale) {
+            let _ = tx.send(Event::Toast {
+                message: error,
+                kind: NoticeKind::Error,
+            });
+            let _ = tx.send(Event::Offline {
+                reason: String::new(),
+            });
+            self.rx = Some(rx);
+            return;
+        }
 
         let Some(bin) = find_concord() else {
             let _ = tx.send(Event::Toast {
@@ -389,7 +400,20 @@ impl Core {
                         message: format!("应用覆写配置失败，已回退为订阅原始配置：{e}"),
                         kind: NoticeKind::Warning,
                     });
-                    profiles::build_core_config(&profile_yaml, &runtime)
+                    match profiles::build_core_config(&profile_yaml, &runtime) {
+                        Ok(text) => text,
+                        Err(error) => {
+                            let _ = tx.send(Event::Toast {
+                                message: error,
+                                kind: NoticeKind::Error,
+                            });
+                            let _ = tx.send(Event::Offline {
+                                reason: String::new(),
+                            });
+                            self.rx = Some(rx);
+                            return;
+                        }
+                    }
                 }
             };
         let _ = fs::create_dir_all(&self.paths.core_home);
@@ -2652,7 +2676,7 @@ fn build_profile_config(
     rt: &profiles::RuntimeConfig,
 ) -> Result<String, String> {
     let Some(id) = id else {
-        return Ok(profiles::build_core_config(yaml, rt));
+        return profiles::build_core_config(yaml, rt);
     };
     let override_yaml = fs::read_to_string(shared.paths.override_file(id)).unwrap_or_default();
     let script = fs::read_to_string(shared.paths.script_file(id)).unwrap_or_default();
