@@ -43,11 +43,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             "连接",
             "活动与最近关闭的网络连接 · 双击查看详情",
             |ui| {
-                if ui
-                    .button("关闭全部")
-                    .icon(IconName::Ban)
-                    .disabled(active_len == 0)
-                    .clicked()
+                if app.conn_ui.view == ConnView::Active
+                    && ui
+                        .button("关闭全部")
+                        .icon(IconName::Ban)
+                        .disabled(active_len == 0)
+                        .clicked()
                 {
                     ui.open_dialog("close_all");
                 }
@@ -255,7 +256,7 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
         .confirm("全部关闭")
         .danger()
         .confirmed();
-    if confirmed {
+    if confirmed && app.conn_ui.view == ConnView::Active {
         app.core.close_all_connections();
         app.conn_ui.selected = None;
     }
