@@ -474,15 +474,11 @@ impl CodeEditor {
         for (start, removed, added) in edits {
             out.push_str(&self.text[prev..start]);
             let at = out.len();
-            let adjust = |pos: usize| {
-                if pos < at {
-                    pos
-                } else {
-                    at + added.len() + pos.saturating_sub(at + removed)
+            for pos in std::iter::once(&mut self.caret).chain(self.anchor.iter_mut()) {
+                if *pos >= at {
+                    *pos = at + added.len() + pos.saturating_sub(at + removed);
                 }
-            };
-            self.caret = adjust(self.caret);
-            self.anchor = self.anchor.map(adjust);
+            }
             out.push_str(added);
             prev = start + removed;
         }
