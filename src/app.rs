@@ -490,10 +490,12 @@ impl Rstar {
             };
             editor.saving = None;
             match save.result {
-                Ok(()) if editor.editor.text == save.snapshot.as_ref() => self.editor = None,
                 Ok(()) => {
-                    editor.original = save.snapshot.to_string();
+                    editor.original = save.snapshot.replace("\r\n", "\n");
                     editor.error = None;
+                    if !editor.modified() {
+                        self.editor = None;
+                    }
                 }
                 Err(e) => editor.error = Some(e),
             }
@@ -668,12 +670,19 @@ impl Rstar {
             EditorKind::Override => self.core.override_text(id),
             EditorKind::Script => self.core.script_text(id),
         };
+        let editor = match content {
+            Ok(text) => crate::code_editor::CodeEditor::new(text),
+            Err(e) => {
+                self.notify_error(e);
+                return false;
+            }
+        };
         self.editor = Some(EditorState {
             profile_id: id,
             profile_name,
             kind,
-            original: content.clone(),
-            editor: crate::code_editor::CodeEditor::new(content),
+            original: editor.text.clone(),
+            editor,
             error: None,
             confirm_discard: false,
             saving: None,

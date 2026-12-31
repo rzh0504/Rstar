@@ -1,7 +1,7 @@
 //! Subscription management, local profile edits and scheduled updates.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
@@ -23,6 +23,14 @@ use crate::model::{Profile, now_unix};
 enum DownloadKind {
     Import { keep_name: bool },
     Update,
+}
+
+fn read_extension(file: &Path) -> Result<String, String> {
+    match fs::read_to_string(file) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("读取 {} 失败：{e}", file.display())),
+    }
 }
 
 impl Core {
@@ -239,8 +247,9 @@ impl Core {
         }
     }
 
-    pub fn profile_text(&self, id: u64) -> String {
-        fs::read_to_string(self.paths.profile_file(id)).unwrap_or_default()
+    pub fn profile_text(&self, id: u64) -> Result<String, String> {
+        fs::read_to_string(self.paths.profile_file(id))
+            .map_err(|e| format!("读取订阅配置失败：{e}"))
     }
 
     pub fn save_profile_local(&mut self, id: u64, content: &str) -> Result<Arc<str>, String> {
@@ -293,24 +302,26 @@ impl Core {
         Ok(snapshot)
     }
 
-    pub fn override_text(&self, id: u64) -> String {
-        fs::read_to_string(self.paths.override_file(id)).unwrap_or_default()
+    pub fn override_text(&self, id: u64) -> Result<String, String> {
+        read_extension(&self.paths.override_file(id))
     }
 
-    pub fn script_text(&self, id: u64) -> String {
-        fs::read_to_string(self.paths.script_file(id)).unwrap_or_default()
+    pub fn script_text(&self, id: u64) -> Result<String, String> {
+        read_extension(&self.paths.script_file(id))
     }
 
-    pub fn save_profile_override(&mut self, id: u64, content: String) -> Result<(), String> {
-        if !self.profiles.iter().any(|p| p.id == id) {
-            return Err("订阅不存在".into());
-        }
-        profiles::validate_override_yaml(&content)?;
-        let empty = content.trim().is_empty();
-        self.write_profile_extension(self.paths.override_file(id), &content, empty)?;
+    pub fn save_profile_override(
+        &mut self,
+        id: u64,
+        content: &str,
+        original: &str,
+    ) -> Result<(), String> {
         let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else {
             return Err("订阅不存在".into());
         };
+        profiles::validate_override_yaml(content)?;
+        let empty = content.trim().is_empty();
+        Self::write_profile_extension(self.paths.override_file(id), content, original, empty)?;
         profile.has_override = !empty;
         let active = profile.active;
         profiles::save(&self.paths, &self.profiles);
@@ -323,16 +334,18 @@ impl Core {
         Ok(())
     }
 
-    pub fn save_profile_script(&mut self, id: u64, content: String) -> Result<(), String> {
-        if !self.profiles.iter().any(|p| p.id == id) {
-            return Err("订阅不存在".into());
-        }
-        profiles::validate_script_syntax(&content)?;
-        let empty = content.trim().is_empty();
-        self.write_profile_extension(self.paths.script_file(id), &content, empty)?;
+    pub fn save_profile_script(
+        &mut self,
+        id: u64,
+        content: &str,
+        original: &str,
+    ) -> Result<(), String> {
         let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else {
             return Err("订阅不存在".into());
         };
+        profiles::validate_script_syntax(content)?;
+        let empty = content.trim().is_empty();
+        Self::write_profile_extension(self.paths.script_file(id), content, original, empty)?;
         profile.has_script = !empty;
         let active = profile.active;
         profiles::save(&self.paths, &self.profiles);
@@ -346,14 +359,20 @@ impl Core {
     }
 
     fn write_profile_extension(
-        &self,
         file: PathBuf,
         content: &str,
+        original: &str,
         empty: bool,
     ) -> Result<(), String> {
+        if read_extension(&file)?.replace("\r\n", "\n") != original {
+            return Err("文件已在外部更改，请复制当前修改后重新打开文件".into());
+        }
         if empty {
-            let _ = fs::remove_file(&file);
-            return Ok(());
+            return match fs::remove_file(&file) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("清除 {} 失败：{e}", file.display())),
+            };
         }
         if let Some(dir) = file.parent() {
             fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
@@ -581,6 +600,32 @@ mod tests {
 
     use super::super::temp_path_in;
     use std::sync::mpsc::channel;
+
+    #[test]
+    fn extension_save_checks_disk_before_overwriting_or_clearing() {
+        let dir = temp_path_in(&std::env::temp_dir(), "rstar-extension");
+        fs::create_dir(&dir).unwrap();
+        let mut core = Core::new_for_test();
+        core.paths.app_dir = dir.clone();
+        core.paths.profiles_dir = dir.join("profiles");
+        core.profiles = profiles::ensure_loaded(&core.paths);
+        assert_eq!(core.script_text(1).unwrap(), "");
+        let script = "function main(c) { return c; }";
+        core.save_profile_script(1, script, "").unwrap();
+        assert!(core.profiles[0].has_script);
+        fs::write(core.paths.script_file(1), "// external").unwrap();
+        assert!(core.save_profile_script(1, "", script).is_err());
+        assert_eq!(core.script_text(1).unwrap(), "// external");
+        assert!(core.profiles[0].has_script);
+        core.save_profile_script(1, "", "// external").unwrap();
+        assert!(!core.profiles[0].has_script);
+        assert!(!core.paths.script_file(1).exists());
+        fs::write(core.paths.override_file(1), [0xff]).unwrap();
+        assert!(core.override_text(1).is_err());
+        assert!(core.save_profile_override(1, "rules: []", "").is_err());
+        assert_eq!(fs::read(core.paths.override_file(1)).unwrap(), [0xff]);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn subscription_interval_is_only_initialized_on_import() {

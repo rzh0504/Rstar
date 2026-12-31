@@ -376,8 +376,11 @@ pub fn validate_override_yaml(override_yaml: &str) -> Result<(), String> {
         return Err("覆写配置顶层必须是 YAML 映射".into());
     };
     for (key, value) in patch {
-        if key.starts_with("prepend-") || key.starts_with("append-") {
-            if key.len() <= "prepend-".len() {
+        if let Some(target) = key
+            .strip_prefix("prepend-")
+            .or_else(|| key.strip_prefix("append-"))
+        {
+            if target.trim().is_empty() {
                 return Err(format!("覆写配置：{key} 缺少目标字段名"));
             }
             if !value.is_array() {
@@ -394,9 +397,11 @@ pub fn validate_script_syntax(script: &str) -> Result<(), String> {
         return Ok(());
     }
     let runtime = Runtime::new().map_err(|e| format!("扩展脚本初始化失败：{e}"))?;
+    runtime.set_memory_limit(SCRIPT_MEMORY_LIMIT);
+    runtime.set_max_stack_size(SCRIPT_STACK_LIMIT);
     let context = Context::full(&runtime).map_err(|e| format!("扩展脚本初始化失败：{e}"))?;
     context.with(|ctx| {
-        ctx.compile(script.to_string(), "profile.js", false)
+        ctx.compile(script.to_string(), "profile.js", true)
             .catch(&ctx)
             .map_err(|e| format!("扩展脚本语法错误：{e}"))
     })
@@ -493,8 +498,17 @@ fn run_script(config_json: &str, script: &str) -> Result<String, String> {
         ctx.globals()
             .set("__rstar_config", config_json.to_string())
             .map_err(|e| format!("扩展脚本初始化失败：{e}"))?;
+        // Keep the script's bindings separate from the adapter's local variables.
         let code = format!(
-            "(function() {{\n{script}\nconst config = JSON.parse(__rstar_config);\nif (typeof main === 'function') {{\nconst result = main(config);\nreturn JSON.stringify(result === undefined || result === null ? config : result);\n}}\nreturn JSON.stringify(config);\n}})()"
+            r#"(function() {{
+const config = JSON.parse(__rstar_config);
+const entry = (function() {{
+{script}
+return typeof main === 'function' ? main : null;
+}})();
+const result = entry ? entry(config) : config;
+return JSON.stringify(result ?? config);
+}})()"#
         );
         match ctx.eval::<String, _>(code).catch(&ctx) {
             Ok(out) => Ok(out),
@@ -1123,9 +1137,13 @@ mod tests {
     fn validates_override_and_script_errors() {
         assert!(validate_override_yaml("rules:\n  - MATCH,DIRECT\n").is_ok());
         assert!(validate_override_yaml("- a\n- b\n").is_err());
+        assert!(validate_override_yaml("append-x: []").is_ok());
+        assert!(validate_override_yaml("append-: []").is_err());
+        assert!(validate_override_yaml("prepend-: []").is_err());
         assert!(validate_override_yaml("prepend-rules: not-a-list\n").is_err());
         assert!(validate_override_yaml("append-proxies:\n  name: a\n").is_err());
         assert!(validate_script_syntax("function main(config {").is_err());
+        assert!(validate_script_syntax("with ({}) {}").is_err());
         let err = prepare_profile_yaml(
             "rules:\n  - MATCH,DIRECT\n",
             "",
@@ -1133,6 +1151,15 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("boom"), "{err}");
+    }
+
+    #[test]
+    fn script_can_define_its_own_config_binding() {
+        let script =
+            "const config = 'global'; function main(input) { input.mode = config; return input; }";
+        validate_script_syntax(script).unwrap();
+        let value = prepare_profile_yaml("mode: rule", "", script).unwrap();
+        assert_eq!(value["mode"], "global");
     }
 
     #[test]

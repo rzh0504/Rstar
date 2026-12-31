@@ -246,7 +246,11 @@ fn tokenize_js(src: &str) -> Vec<Tok> {
 
     while i < bytes.len() {
         let ch = src[i..].chars().next().unwrap_or('\0');
-        if matches!(ch, ' ' | '\t' | '\n' | '\r' | '\u{feff}') {
+        if ch == '\u{feff}' {
+            i += ch.len_utf8();
+            continue;
+        }
+        if matches!(ch, ' ' | '\t' | '\n' | '\r') {
             let mut newlines = 0usize;
             while i < bytes.len() {
                 match bytes[i] {
@@ -352,7 +356,11 @@ fn tokenize_js(src: &str) -> Vec<Tok> {
             i += ch.len_utf8();
             while i < bytes.len() {
                 let c = src[i..].chars().next().unwrap_or('\0');
-                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | 'x' | 'X') {
+                let exponent_sign = matches!(c, '+' | '-')
+                    && matches!(bytes[i - 1], b'e' | b'E')
+                    && !matches!(bytes.get(start + 1), Some(b'x' | b'X'))
+                    && bytes.get(i + 1).is_some_and(u8::is_ascii_digit);
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '_') || exponent_sign {
                     i += c.len_utf8();
                 } else {
                     break;
@@ -599,6 +607,13 @@ fn needs_space(prev: &Tok, prev_unary: bool, ternary: usize, next: &Tok) -> bool
     if nt == Some("{") {
         return true;
     }
+    // Keep adjacent signs from changing which operand is incremented or decremented.
+    if matches!(
+        (pt, nt),
+        (Some("+"), Some("+" | "++")) | (Some("-"), Some("-" | "--"))
+    ) {
+        return true;
+    }
     if matches!(nt, Some("++" | "--")) || matches!(pt, Some("++" | "--")) {
         return false;
     }
@@ -640,6 +655,20 @@ mod tests {
                 "    type: select\n    proxies:\n      - DIRECT\nmap: {a: 1}\ndesc: \"a: b\"\n",
             )
         );
+    }
+
+    #[test]
+    fn formatting_preserves_exponents_and_prefix_operators() {
+        let out = format_js("const n=1e-3 + 0xFE-1; const x=a + ++b; const y=a - --b;");
+        assert_eq!(
+            out,
+            "const n = 1e-3 + 0xFE - 1; const x = a + ++b; const y = a - --b;\n"
+        );
+    }
+
+    #[test]
+    fn formats_js_with_bom() {
+        assert_eq!(format_js("\u{feff}const x=1;"), "const x = 1;\n");
     }
 
     #[test]

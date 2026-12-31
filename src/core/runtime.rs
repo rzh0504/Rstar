@@ -617,7 +617,7 @@ mod tests {
             fs::read_to_string(core.paths.core_config()).unwrap(),
             "new config"
         );
-        assert_eq!(core.profile_text(1), "new profile");
+        assert_eq!(core.profile_text(1).unwrap(), "new profile");
         new.mark_removed(1);
         assert!(new.commit_file(Some(1), "removed").is_err());
         fs::remove_dir_all(dir).unwrap();

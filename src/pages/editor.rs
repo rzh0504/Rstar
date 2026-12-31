@@ -1,4 +1,4 @@
-use cpui::{Edges, IconName, Options, Shortcut, Style, Ui, Window};
+use cpui::{Edges, IconName, Key, Options, Shortcut, Style, Ui, Window};
 
 use crate::app::{EditorKind, Rstar};
 use crate::code_editor::{self, Syntax};
@@ -60,20 +60,35 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
     let window_title = format!("{kind_title} · {}", state.profile_name);
     let format_shortcut = Shortcut::command('f').shift();
     let format_tip = format!("格式化 ({format_shortcut})");
-    if ui.shortcut_pressed(Shortcut::command('f'))
-        || ui.shortcut_pressed(Shortcut::command('h'))
-    {
-        state.editor.open_find();
-        ui.request_repaint();
-    }
-    if ui.shortcut_pressed(Shortcut::command('g')) {
-        state.editor.open_goto();
-        ui.request_repaint();
+    let shortcuts = !state.confirm_discard && ui.input().preedit.is_empty();
+    if shortcuts {
+        state.editor.close_search_on_escape(ui);
+        let replace = ui.shortcut_pressed(Shortcut::command('h'));
+        if ui.shortcut_pressed(Shortcut::command('f')) || replace {
+            state.editor.open_find(replace);
+            ui.request_repaint();
+        }
+        if ui.shortcut_pressed(Shortcut::command('g')) {
+            state.editor.open_goto();
+            ui.request_repaint();
+        }
+        if ui.key_pressed(Key::F3) {
+            if state.editor.find_query.is_empty() {
+                state.editor.open_find(false);
+            } else if ui.input().shift {
+                state.editor.find_prev();
+            } else {
+                state.editor.find_next();
+            }
+            ui.request_repaint();
+        }
     }
     let mut win_action = None;
-    let mut save =
-        ui.shortcut_pressed(Shortcut::command('s')) && state.modified() && state.saving.is_none();
-    let mut do_format = ui.shortcut_pressed(format_shortcut);
+    let mut save = shortcuts
+        && ui.shortcut_pressed(Shortcut::command('s'))
+        && state.modified()
+        && state.saving.is_none();
+    let mut do_format = shortcuts && ui.shortcut_pressed(format_shortcut);
     let mut cancel = false;
     let mut close_editor = false;
     let mut notice: Option<String> = None;
@@ -85,13 +100,11 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
             .drag_window()
             .children(|ui| {
                 ui.row().pl(16.0).gap(8.0).items_center().children(|ui| {
-                    ui.icon(IconName::Code)
-                        .size(16.0)
-                        .text_color(if focused {
-                            t.foreground
-                        } else {
-                            t.muted_foreground
-                        });
+                    ui.icon(IconName::Code).size(16.0).text_color(if focused {
+                        t.foreground
+                    } else {
+                        t.muted_foreground
+                    });
                     ui.text(&window_title)
                         .font_semibold()
                         .text_size(13.5)
@@ -148,13 +161,20 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
                         .justify_between()
                         .gap(16.0)
                         .children(|ui| {
-                            ui.text(hint).text_sm().muted().truncate();
+                            ui.text(hint).text_sm().muted().truncate().tooltip(hint);
                             ui.row().gap(8.0).items_center().children(|ui| {
                                 if ui
-                                    .button("格式化")
-                                    .tooltip(format_tip.clone())
+                                    .button("")
+                                    .icon(IconName::Search)
+                                    .icon_only()
+                                    .ghost()
+                                    .tooltip(format!("查找和替换 ({})", Shortcut::command('f')))
+                                    .aria_label("查找和替换")
                                     .clicked()
                                 {
+                                    state.editor.open_find(false);
+                                }
+                                if ui.button("格式化").tooltip(format_tip.clone()).clicked() {
                                     do_format = true;
                                 }
                                 if ui.button("取消").clicked() {
@@ -168,6 +188,7 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         "保存"
                                     })
                                     .icon(IconName::Save)
+                                    .tooltip(format!("保存并关闭 ({})", Shortcut::command('s')))
                                     .primary()
                                     .disabled(!modified || state.saving.is_some())
                                     .clicked()
@@ -180,46 +201,48 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
                         notice = find_bar(ui, &mut state.editor);
                     }
                     if state.editor.goto_open {
-                        ui.row()
-                            .w_fill()
-                            .gap(6.0)
-                            .items_center()
-                            .children(|ui| {
-                                ui.text("跳转到行").text_sm().muted();
-                                let input = ui
-                                    .text_input(&mut state.editor.goto_input)
-                                    .placeholder("行号")
-                                    .small()
-                                    .w(100.0)
-                                    .aria_label("行号")
-                                    .response();
-                                if state.editor.goto_focus {
-                                    ui.focus(&input);
-                                    state.editor.goto_focus = false;
+                        ui.row().w_fill().gap(6.0).items_center().children(|ui| {
+                            ui.text("跳转到行").text_sm().muted();
+                            let input = ui
+                                .text_input(&mut state.editor.goto_input)
+                                .placeholder("行号")
+                                .small()
+                                .w(100.0)
+                                .aria_label("行号")
+                                .response();
+                            if state.editor.goto_focus {
+                                ui.focus(&input);
+                                state.editor.goto_focus = false;
+                            }
+                            let submit =
+                                ui.button("跳转").small().outline().clicked() || input.submitted();
+                            if submit {
+                                let count = state.editor.line_count();
+                                match state.editor.goto_input.trim().parse::<usize>() {
+                                    Ok(line) if (1..=count).contains(&line) => {
+                                        state.editor.goto_line(line);
+                                        state.editor.close_goto();
+                                    }
+                                    _ => {
+                                        state.editor.goto_focus = true;
+                                        ui.toast(format!("请输入 1 到 {count} 之间的行号"))
+                                            .warning();
+                                    }
                                 }
-                                let submit =
-                                    input.submitted() || ui.button("跳转").small().outline().clicked();
-                                if submit
-                                    && let Ok(line) =
-                                        state.editor.goto_input.trim().parse::<usize>()
-                                {
-                                    state.editor.goto_line(line);
-                                    state.editor.close_goto();
-                                    state.editor.goto_input.clear();
-                                    ui.request_repaint();
-                                }
-                                if ui
-                                    .button("")
-                                    .icon(IconName::Close)
-                                    .icon_only()
-                                    .ghost()
-                                    .small()
-                                    .tooltip("关闭跳转")
-                                    .clicked()
-                                {
-                                    state.editor.close_goto();
-                                }
-                            });
+                                ui.request_repaint();
+                            }
+                            if ui
+                                .button("")
+                                .icon(IconName::Close)
+                                .icon_only()
+                                .ghost()
+                                .small()
+                                .tooltip("关闭跳转")
+                                .clicked()
+                            {
+                                state.editor.close_goto();
+                            }
+                        });
                     }
                     if let Some(error) = &state.error {
                         let err_bg = t.danger.alpha(if t.is_dark() { 0.14 } else { 0.08 });
@@ -234,18 +257,24 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
                         )
                         .children(|ui| {
                             ui.icon(IconName::Alert).size(15.0).text_color(t.danger);
-                            ui.text(error).text_sm().text_color(t.danger);
+                            ui.text(error)
+                                .text_sm()
+                                .text_color(t.danger)
+                                .line_clamp(3)
+                                .tooltip(error);
                         });
                     }
-                    ui.container(
-                        Style::column()
-                            .fill()
-                            .bg(widgets::soft_bg(&t))
-                            .overflow_hidden()
-                            .rounded(t.radius_lg + 2.0),
-                    )
-                    .children(|ui| {
-                        code_editor::show(ui, &mut state.editor, syntax, placeholder);
+                    ui.key("code-editor", |ui| {
+                        ui.container(
+                            Style::column()
+                                .fill()
+                                .bg(widgets::soft_bg(&t))
+                                .overflow_hidden()
+                                .rounded(t.radius_lg + 2.0),
+                        )
+                        .children(|ui| {
+                            code_editor::show(ui, &mut state.editor, syntax, placeholder);
+                        });
                     });
                     let lines = state.editor.line_count();
                     let chars = state.editor.char_count();
@@ -314,17 +343,20 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
     }
     if save {
         state.error = None;
+        let content = state.editor.file_text();
         let result = match state.kind {
             EditorKind::Profile => app
                 .core
-                .save_profile_local(state.profile_id, &state.editor.text)
+                .save_profile_local(state.profile_id, &content)
                 .map(|snapshot| state.saving = Some(snapshot)),
-            EditorKind::Override => app
-                .core
-                .save_profile_override(state.profile_id, state.editor.text.clone()),
-            EditorKind::Script => app
-                .core
-                .save_profile_script(state.profile_id, state.editor.text.clone()),
+            EditorKind::Override => {
+                app.core
+                    .save_profile_override(state.profile_id, &content, &state.original)
+            }
+            EditorKind::Script => {
+                app.core
+                    .save_profile_script(state.profile_id, &content, &state.original)
+            }
         };
         match result {
             Ok(()) => {
@@ -350,7 +382,7 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
         app.editor = Some(state);
     }
     if let Some(message) = notice {
-        app.notify_success(message);
+        ui.toast(message).success();
     }
     dialogs(app, ui);
 }
@@ -376,12 +408,28 @@ fn find_bar(ui: &mut Ui<'_>, editor: &mut code_editor::CodeEditor) -> Option<Str
                 ui.focus(&query);
                 editor.find_focus = false;
             }
-            ui.text(format!("{} 处", editor.match_count())).text_sm().muted();
-            if ui.button("下一个").small().outline().clicked() || query.submitted() {
+            let matches = editor.match_count();
+            ui.text(format!("{matches} 处")).text_sm().muted();
+            let backwards = query.submitted() && ui.input().shift;
+            if ui
+                .button("下一个")
+                .small()
+                .outline()
+                .disabled(matches == 0)
+                .clicked()
+                || (query.submitted() && !backwards)
+            {
                 editor.find_next();
                 ui.request_repaint();
             }
-            if ui.button("上一个").small().outline().clicked() {
+            if ui
+                .button("上一个")
+                .small()
+                .outline()
+                .disabled(matches == 0)
+                .clicked()
+                || backwards
+            {
                 editor.find_prev();
                 ui.request_repaint();
             }
@@ -395,11 +443,29 @@ fn find_bar(ui: &mut Ui<'_>, editor: &mut code_editor::CodeEditor) -> Option<Str
                 .w_fill()
                 .aria_label("替换为")
                 .response();
-            if ui.button("替换").small().outline().clicked() || replace.submitted() {
+            if editor.replace_focus {
+                ui.focus(&replace);
+                editor.replace_focus = false;
+            }
+            let empty = editor.match_count() == 0;
+            if ui
+                .button("替换")
+                .small()
+                .outline()
+                .disabled(empty)
+                .clicked()
+                || replace.submitted()
+            {
                 editor.replace_current();
                 ui.request_repaint();
             }
-            if ui.button("全部替换").small().outline().clicked() {
+            if ui
+                .button("全部替换")
+                .small()
+                .outline()
+                .disabled(empty)
+                .clicked()
+            {
                 let n = editor.replace_all();
                 if n > 0 {
                     notice = Some(format!("已替换 {n} 处"));
@@ -445,5 +511,85 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
         && let Some(state) = &mut app.editor
     {
         state.confirm_discard = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::EditorState;
+
+    struct Probe(Rstar);
+
+    impl cpui::App for Probe {
+        fn ui(&mut self, ui: &mut Ui<'_>) {
+            show_window(&mut self.0, ui);
+        }
+    }
+
+    #[test]
+    fn search_and_goto_return_focus_to_the_document() {
+        let mut app = Probe(Rstar::new_for_test());
+        let text = "function main(config) {\n  // 节点选择\n  config.mode = 'rule';\n  return config;\n}\n";
+        app.0.editor = Some(EditorState {
+            profile_id: 1,
+            profile_name: "默认配置".into(),
+            kind: EditorKind::Script,
+            original: text.into(),
+            editor: code_editor::CodeEditor::new(text.into()),
+            error: None,
+            confirm_discard: false,
+            saving: None,
+        });
+        let mut target = cpui::Offscreen::new(620.0, 420.0, 1.0).unwrap();
+        let mut ctx = cpui::Context::new(app.0.light_theme());
+        ctx.frame(&mut target, &mut app);
+        ctx.input.push_shortcut(Shortcut::command('f'));
+        ctx.frame(&mut target, &mut app);
+        ctx.input.text.push_str("config");
+        ctx.frame(&mut target, &mut app);
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut target, &mut app);
+        let editor = &app.0.editor.as_ref().unwrap().editor;
+        assert_eq!(editor.find_query, "config");
+        assert_eq!(editor.text, text);
+        assert_eq!(editor.line_col(), (1, 21));
+        ctx.input.push_shortcut(Shortcut::command('h'));
+        ctx.frame(&mut target, &mut app);
+        ctx.input.text.push_str("value");
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(app.0.editor.as_ref().unwrap().editor.replace_text, "value");
+        ctx.input.push_key(Key::Escape);
+        ctx.frame(&mut target, &mut app);
+        assert!(!app.0.editor.as_ref().unwrap().editor.find_open);
+        ctx.input.text.push_str("input");
+        ctx.frame(&mut target, &mut app);
+        assert!(
+            app.0
+                .editor
+                .as_ref()
+                .unwrap()
+                .editor
+                .text
+                .starts_with("function main(input) {")
+        );
+        ctx.input.push_shortcut(Shortcut::command('g'));
+        ctx.frame(&mut target, &mut app);
+        ctx.input.text.push('3');
+        ctx.frame(&mut target, &mut app);
+        ctx.input.push_key(Key::Enter);
+        ctx.frame(&mut target, &mut app);
+        ctx.input.text.push_str("// ");
+        ctx.frame(&mut target, &mut app);
+
+        assert!(
+            app.0
+                .editor
+                .as_ref()
+                .unwrap()
+                .editor
+                .text
+                .contains("\n//   config.mode")
+        );
     }
 }
