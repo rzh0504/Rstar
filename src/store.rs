@@ -402,7 +402,6 @@ mod tests {
     #[test]
     fn round_trips_preferences() {
         let mut source = Rstar::new_for_test();
-        source.appearance = Appearance::Dark;
         source.light_scheme = 2;
         source.dark_scheme = 1;
         source.settings.ui_font = "Microsoft YaHei UI".into();
@@ -430,59 +429,16 @@ mod tests {
         source.settings.tailscale.dialer_proxy = "节点选择".into();
         source.settings.tailscale.inbound_tcp = "7890".into();
         source.settings.tailscale.inbound_udp = "7891".into();
-        let text = serialize(&source);
-
-        let mut target = Rstar::new_for_test();
-        target.light_scheme = 0;
-        target.dark_scheme = 0;
-        target.settings.ui_font.clear();
-        target.settings.ui_font_size = 14.0;
-        target.settings.memory_limit = 64;
-        target.core.status.mixed_port = 7890;
-        apply(&mut target, &text);
-
-        assert_eq!(target.appearance, Appearance::Dark);
-        assert_eq!(target.light_scheme, 2);
-        assert_eq!(target.dark_scheme, 1);
-        assert_eq!(target.settings.ui_font, "Microsoft YaHei UI");
-        assert_eq!(target.settings.ui_font_size, 16.0);
-        assert_eq!(target.settings.memory_limit, 192);
-        assert!(target.settings.autostart);
-        assert!(target.settings.global_hotkey);
-        assert!(!target.settings.unified_delay);
-        assert_eq!(target.settings.proxy_bypass, "localhost;*.local;10.*");
-        assert_eq!(target.settings.proxy_sort, ProxySort::Name);
-        assert!(target.settings.proxy_guard);
-        assert!(!target.settings.auto_switch_group);
-        assert_eq!(target.core.status.mixed_port, 7899);
-        assert!(target.core.status.tun);
-        assert!(target.core.status.allow_lan);
-        assert!(!target.core.status.system_proxy);
-        assert!(target.settings.tailscale.enabled);
-        assert_eq!(target.settings.tailscale.auth_key, "tskey-auth-test");
-        assert_eq!(target.settings.tailscale.hostname, "rstar");
-        assert_eq!(target.settings.tailscale.control_url, "https://control.example.com");
-        assert!(target.settings.tailscale.accept_routes);
-        assert_eq!(target.settings.tailscale.exit_node, "node-1");
-        assert!(target.settings.tailscale.exit_node_allow_lan_access);
-        assert!(target.settings.tailscale.ephemeral);
-        assert_eq!(target.settings.tailscale.dialer_proxy, "节点选择");
-        assert_eq!(target.settings.tailscale.inbound_tcp, "7890");
-        assert_eq!(target.settings.tailscale.inbound_udp, "7891");
-    }
-
-    #[test]
-    fn round_trips_light_appearance() {
-        let mut source = Rstar::new_for_test();
-        source.appearance = Appearance::Light;
-        source.light_scheme = 2;
-        let text = serialize(&source);
-        let mut target = Rstar::new_for_test();
-        target.appearance = Appearance::Dark;
-        target.light_scheme = 0;
-        apply(&mut target, &text);
-        assert_eq!(target.appearance, Appearance::Light);
-        assert_eq!(target.light_scheme, 2);
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            source.appearance = appearance;
+            let text = serialize(&source);
+            let mut target = Rstar::new_for_test();
+            apply(&mut target, &text);
+            assert_eq!(target.appearance, appearance);
+            assert_eq!(serialize(&target), text);
+            assert_eq!(fingerprint(&target), fingerprint(&source));
+            assert!(target.settings.tailscale == source.settings.tailscale);
+        }
     }
 
     #[test]
