@@ -436,7 +436,7 @@ fn request_tun(api: &Api, enable: bool, deadline: Option<Instant>) -> Result<(),
 mod tests {
     use super::*;
 
-    use super::super::free_port;
+    use super::super::runtime::free_port;
     use std::io::{BufRead, BufReader};
     use std::path::PathBuf;
 

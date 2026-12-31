@@ -6,7 +6,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::{
-    ConfigView, Core, DEFAULT_INTERVAL_HOURS, LocalSave, ProfileUpdate, profiles, spawn_poller,
+    ConfigView, Core, DEFAULT_INTERVAL_HOURS, LocalSave, ProfileUpdate, profiles,
+    runtime::spawn_poller,
 };
 use crate::model::*;
 
