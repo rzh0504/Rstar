@@ -75,6 +75,9 @@ pub struct TailscaleConfig {
 }
 
 pub fn validate_tailscale_config(config: &TailscaleConfig) -> Result<(), String> {
+    if !config.enabled {
+        return Ok(());
+    }
     let url = config.control_url.trim();
     let is_http = url
         .as_bytes()
@@ -87,7 +90,7 @@ pub fn validate_tailscale_config(config: &TailscaleConfig) -> Result<(), String>
     if !url.is_empty() && !is_http && !is_https {
         return Err("Tailscale 控制服务器需以 http:// 或 https:// 开头".into());
     }
-    if config.enabled && is_http && !config.auth_key.trim().is_empty() {
+    if is_http && !config.auth_key.trim().is_empty() {
         return Err("配置了 Tailscale 密钥时，控制服务器必须使用 HTTPS".into());
     }
     Ok(())
@@ -991,7 +994,7 @@ mod tests {
     }
 
     #[test]
-    fn tailscale_auth_key_requires_https_control_url() {
+    fn validates_control_url_only_when_tailscale_is_enabled() {
         let mut config = TailscaleConfig {
             enabled: true,
             auth_key: "tskey-auth-secret".into(),
@@ -1005,9 +1008,12 @@ mod tests {
         config.control_url = "http://control.example.com".into();
         config.auth_key.clear();
         assert!(validate_tailscale_config(&config).is_ok());
-        config.auth_key = "tskey-auth-secret".into();
+        config.control_url = "headscale.local".into();
+        assert!(validate_tailscale_config(&config).is_err());
         config.enabled = false;
-        assert!(validate_tailscale_config(&config).is_ok());
+        let mut runtime = test_runtime();
+        runtime.tailscale = config;
+        assert!(build_core_config(DEFAULT_PROFILE_YAML, &runtime).is_ok());
     }
 
     #[test]
