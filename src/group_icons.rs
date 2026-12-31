@@ -5,10 +5,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread;
 
 use cpui::{Bitmap, Waker};
 
+use crate::downloads::DownloadQueue;
 use crate::store;
 
 const MAX_ICONS: usize = 128;
@@ -21,6 +21,7 @@ enum Entry {
 }
 
 pub struct GroupIcons {
+    downloads: DownloadQueue,
     entries: HashMap<String, Entry>,
     tx: Sender<(String, Result<Bitmap, String>)>,
     rx: Receiver<(String, Result<Bitmap, String>)>,
@@ -30,6 +31,7 @@ impl Default for GroupIcons {
     fn default() -> Self {
         let (tx, rx) = channel();
         GroupIcons {
+            downloads: DownloadQueue::default(),
             entries: HashMap::new(),
             tx,
             rx,
@@ -63,15 +65,16 @@ impl GroupIcons {
             {
                 continue;
             }
-            self.entries.insert(url.clone(), Entry::Pending);
             let tx = self.tx.clone();
             let waker = waker.clone();
-            let url = url.clone();
-            thread::spawn(move || {
-                let result = load_icon(&url, proxy_port);
-                let _ = tx.send((url, result));
+            let source = url.clone();
+            let queued = self.downloads.submit(move || {
+                let result = load_icon(&source, proxy_port);
+                let _ = tx.send((source, result));
                 waker.wake();
             });
+            let entry = if queued { Entry::Pending } else { Entry::Failed };
+            self.entries.insert(url.clone(), entry);
         }
     }
 
