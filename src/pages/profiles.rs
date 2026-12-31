@@ -123,7 +123,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             .container(style)
                             .hover(|s| s.bg(hover_fill))
                             .children_with_response(|ui| {
-                                ui.row().w_fill().items_center().gap(8.0).children(|ui| {
+                                ui.row().w_fill().h(t.control_height_sm).items_center().gap(8.0).children(|ui| {
                                     ui.text(&profile.name)
                                         .font_semibold()
                                         .text_size(17.0)
@@ -145,7 +145,8 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         action = Some(ProfileAction::Update(profile.id));
                                     }
                                 });
-                                ui.row().w_fill().items_center().gap(6.0).children(|ui| {
+                                profile_usage(ui, profile);
+                                ui.row().w_fill().h(t.font_size_sm + 8.0).items_center().gap(6.0).children(|ui| {
                                     if active {
                                         widgets::tag(ui, "使用中", widgets::TagTone::SolidAccent);
                                     }
@@ -157,7 +158,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         .text_sm()
                                         .muted();
                                 });
-                                profile_usage(ui, profile);
                             },
                         ).1;
                         if !active && card.hovered() {
@@ -329,10 +329,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
 }
 
 fn profile_usage(ui: &mut Ui<'_>, profile: &crate::model::Profile) {
-    if profile.url.is_empty() || (!profile.has_usage && profile.total_bytes.is_none()) {
-        return;
-    }
-    ui.column().w_fill().gap(5.0).children(|ui| {
+    // Reserve the same space for the usage line and progress bar on every card.
+    let height = ui.theme().font_size_sm + 16.0;
+    ui.column().w_fill().h(height).gap(5.0).children(|ui| {
+        if profile.url.is_empty() || (!profile.has_usage && profile.total_bytes.is_none()) {
+            return;
+        }
         ui.row().w_fill().justify_between().children(|ui| {
             if profile.has_usage {
                 ui.text(format!("已用 {}", fmt_quota(profile.used_bytes)))
