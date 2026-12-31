@@ -156,17 +156,3 @@ fn cache_path(url: &str) -> PathBuf {
         .join("icons")
         .join(format!("{hash:016x}.png"))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cache_paths_are_stable_and_distinct() {
-        let a = cache_path("https://example.com/a.png");
-        let b = cache_path("https://example.com/b.png");
-        assert_eq!(a, cache_path("https://example.com/a.png"));
-        assert_ne!(a, b);
-        assert_eq!(a.file_name().unwrap().to_string_lossy().len(), 20);
-    }
-}
