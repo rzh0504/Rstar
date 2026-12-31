@@ -722,7 +722,8 @@ fn download_with_limits(
         if !code.starts_with('2') {
             return Err(format!("下载订阅失败：HTTP {code}"));
         }
-        let headers = fs::read_to_string(&hdr).map_err(|e| format!("读取订阅响应头失败：{e}"))?;
+        let header_bytes = fs::read(&hdr).map_err(|e| format!("读取订阅响应头失败：{e}"))?;
+        let headers = String::from_utf8_lossy(&header_bytes);
         let body = String::from_utf8_lossy(body_bytes)
             .trim_start_matches('\u{feff}')
             .to_string();
@@ -761,8 +762,6 @@ fn subscription_curl_command(url: &str, headers: &Path) -> Command {
         "30",
         "--connect-timeout",
         "10",
-        "--limit-rate",
-        "1M",
         "-A",
         "clash.meta",
         "-D",
@@ -1399,6 +1398,46 @@ mod tests {
             Err(error) => assert!(error.contains("大小限制"), "unexpected error: {error}"),
             Ok(_) => panic!("oversized response headers were accepted"),
         }
+    }
+
+    #[test]
+    fn tolerates_non_utf8_subscription_headers() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+        if Command::new(curl).arg("--version").output().is_err() {
+            return;
+        }
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = b"proxies: []\n";
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let mut response = b"HTTP/1.1 200 OK\r\nX-Provider: ".to_vec();
+                response.extend_from_slice(&[0xff, 0xfe]);
+                response.extend_from_slice(
+                    format!(
+                        "\r\nContent-Disposition: attachment; filename=\"test.yaml\"\r\nsubscription-userinfo: upload=100; download=200; total=1000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+                response.extend_from_slice(body);
+                let _ = stream.write_all(&response);
+            }
+        });
+        let tmp = std::env::temp_dir().join(format!("rstar-dl-nonutf8-test-{}", std::process::id()));
+        let result = download(&format!("http://{addr}/sub.yaml"), &tmp);
+        let _ = handle.join();
+        let _ = fs::remove_dir_all(&tmp);
+        let dl = result.expect("download with non-UTF-8 header bytes should succeed");
+        assert_eq!(dl.body, String::from_utf8_lossy(body));
+        assert_eq!(dl.name.as_deref(), Some("test.yaml"));
+        assert_eq!(dl.used_bytes, 300);
+        assert_eq!(dl.total_bytes, 1000);
     }
 
     #[test]
