@@ -1,0 +1,91 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release 标签（如 v0.1.0）；留空则只构建并上传 Actions 产物，不创建 Release"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RUST_TOOLCHAIN: "1.100.0"
+  CARGO_TERM_COLOR: always
+  CONCORD_TAG: "v0.1.1+3"
+  CONCORD_ZIP: "concord-v0.1.1.3-x86_64-pc-windows-msvc.zip"
+  CONCORD_ZIP_SHA256: "3618d6bbd71a27e94e6a42f20c8380a73c7e1ebf645b842fb8c2bbeb53881394"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+      - name: Run tests
+        run: rustup run "$RUST_TOOLCHAIN" cargo test --locked --all-targets
+      - name: Build release
+        run: rustup run "$RUST_TOOLCHAIN" cargo build --release --locked
+      - name: Download and verify Concord sidecar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p sidecar-dl sidecar
+          gh release download "$CONCORD_TAG" --repo concord-net/concord --pattern "$CONCORD_ZIP" --dir sidecar-dl --clobber
+          echo "$CONCORD_ZIP_SHA256  sidecar-dl/$CONCORD_ZIP" | sha256sum -c -
+          python -I -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "sidecar-dl/$CONCORD_ZIP" sidecar
+      - name: Package release zip
+        run: |
+          mkdir -p staging dist
+          cp target/release/rstar.exe staging/
+          cp sidecar/concord.exe sidecar/concord_tsnet.dll staging/
+          cp sidecar/LICENSE staging/LICENSE-concord.txt
+          cp sidecar/THIRD_PARTY_NOTICES.md staging/THIRD_PARTY_NOTICES-concord.md
+          python -I - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile, ZIP_DEFLATED
+          out = Path("dist/rstar-windows-x86_64.zip")
+          names = ["rstar.exe", "concord.exe", "concord_tsnet.dll", "LICENSE-concord.txt", "THIRD_PARTY_NOTICES-concord.md"]
+          with ZipFile(out, "w", ZIP_DEFLATED, compresslevel=6) as zf:
+              for name in names:
+                  zf.write(Path("staging") / name, arcname=name)
+          print(f"wrote {out} ({out.stat().st_size} bytes)")
+          PY
+          (cd dist && sha256sum rstar-windows-x86_64.zip > SHA256SUMS)
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: rstar-windows-x86_64
+          path: |
+            dist/rstar-windows-x86_64.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          args=(--target "$GITHUB_SHA" --title "$RELEASE_TAG" --generate-notes)
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/rstar-windows-x86_64.zip dist/SHA256SUMS --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/rstar-windows-x86_64.zip dist/SHA256SUMS "${args[@]}"
+          fi
