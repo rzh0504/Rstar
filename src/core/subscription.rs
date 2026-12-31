@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use super::config::{activate_profile_now, apply_profile_if_active, apply_profile_yaml, reload_active};
 use super::{
     Core, DEFAULT_INTERVAL_HOURS, Event, LocalSave, NoticeKind, ProfileUpdate, Shared,
-    activate_profile_now, apply_profile_if_active, apply_profile_yaml, profiles, refresh_now,
-    reload_active, spawn_worker, temp_config_path,
+    profiles, refresh_now, spawn_worker, temp_config_path,
 };
 use crate::model::{Profile, now_unix};
 
