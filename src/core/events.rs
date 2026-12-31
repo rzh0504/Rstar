@@ -63,7 +63,6 @@ pub(super) enum Event {
     ProfileUpdated {
         id: u64,
         is_import: bool,
-        name_override: Option<String>,
         result: Result<ProfileUpdate, String>,
     },
     ProfileActivated {
@@ -234,7 +233,6 @@ impl Core {
                 Event::ProfileUpdated {
                     id,
                     is_import,
-                    name_override,
                     result,
                 } => {
                     if !self.profiles.iter().any(|p| p.id == id) {
@@ -266,7 +264,7 @@ impl Core {
                                 {
                                     profile.interval_hours = hours;
                                 }
-                                if let Some(name) = name_override
+                                if let Some(name) = upd.name_override
                                     && !name.trim().is_empty()
                                 {
                                     profile.name = name.trim().to_string();

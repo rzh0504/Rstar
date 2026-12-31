@@ -16,19 +16,13 @@ use super::{
     Core, DEFAULT_INTERVAL_HOURS, Event, LocalSave, NoticeKind, ProfileUpdate, Shared, profiles,
     refresh_now, spawn_worker, temp_config_path,
 };
+use crate::downloads::DownloadQueue;
 use crate::model::{Profile, now_unix};
 
-#[derive(Default)]
-struct Downloaded {
-    updated_secs: u64,
-    nodes: u32,
-    used_bytes: u64,
-    total_bytes: u64,
-    has_usage: bool,
-    interval_hours: Option<u32>,
-    title: Option<String>,
-    apply_error: Option<String>,
-    stale: bool,
+#[derive(Clone, Copy)]
+enum DownloadKind {
+    Import { keep_name: bool },
+    Update,
 }
 
 impl Core {
@@ -58,24 +52,21 @@ impl Core {
     }
 
     pub(super) fn update_due_profiles(&mut self) {
+        let Some(shared) = &self.shared else { return };
         let now = now_unix();
-        let due: Vec<u64> = self
-            .profiles
-            .iter()
-            .filter(|profile| {
-                Self::due_for(profile, self.auto_retry.get(&profile.id)).is_some_and(|at| now >= at)
-            })
-            .map(|profile| profile.id)
-            .collect();
-        for id in due {
+        for profile in &mut self.profiles {
+            let id = profile.id;
+            if Self::due_for(profile, self.auto_retry.get(&id)).is_none_or(|at| at > now) {
+                continue;
+            }
             let attempts = self.auto_retry.get(&id).map_or(0, |&(n, _)| n);
             self.auto_retry.insert(id, (attempts, now + 300));
-            self.update_profile(id);
+            queue_download(&mut self.downloads, shared, profile, DownloadKind::Update);
         }
     }
 
     pub fn import_profile(&mut self, name: String, url: String) {
-        let Some(shared) = self.shared.clone() else {
+        let Some(shared) = &self.shared else {
             return;
         };
         let url = url.trim().to_string();
@@ -93,10 +84,10 @@ impl Core {
         } else {
             format!("{} 订阅", profiles::host_of(&url))
         };
-        self.profiles.push(Profile {
+        let mut profile = Profile {
             id,
             name: provisional,
-            url: url.clone(),
+            url,
             updated_secs: 0,
             nodes: 0,
             used_bytes: 0,
@@ -104,46 +95,17 @@ impl Core {
             has_usage: false,
             interval_hours: DEFAULT_INTERVAL_HOURS,
             active: false,
-            updating: true,
+            updating: false,
             has_override: false,
             has_script: false,
-        });
-        let fail_shared = shared.clone();
-        if !spawn_worker(move || {
-            let result = download_into_profile(&shared, id, &url, false).map(|d| {
-                let name_override = if keep_name { None } else { d.title };
-                (
-                    ProfileUpdate {
-                        updated_secs: d.updated_secs,
-                        nodes: d.nodes,
-                        used_bytes: d.used_bytes,
-                        total_bytes: d.total_bytes,
-                        has_usage: d.has_usage,
-                        interval_hours: d.interval_hours,
-                        apply_error: d.apply_error,
-                        stale: d.stale,
-                    },
-                    name_override,
-                )
-            });
-            let (result, name_override) = match result {
-                Ok((update, name_override)) => (Ok(update), name_override),
-                Err(e) => (Err(e), None),
-            };
-            shared.emit(Event::ProfileUpdated {
-                id,
-                is_import: true,
-                name_override,
-                result,
-            });
-        }) {
-            fail_shared.emit(Event::ProfileUpdated {
-                id,
-                is_import: true,
-                name_override: None,
-                result: Err("系统资源不足，无法启动下载任务".into()),
-            });
-        }
+        };
+        queue_download(
+            &mut self.downloads,
+            shared,
+            &mut profile,
+            DownloadKind::Import { keep_name },
+        );
+        self.profiles.push(profile);
     }
 
     pub fn import_local_profile(&mut self, name: String, content: String) -> Result<(), String> {
@@ -198,25 +160,19 @@ impl Core {
                 Ok(ProfileUpdate {
                     updated_secs: now_unix(),
                     nodes,
-                    used_bytes: 0,
-                    total_bytes: 0,
-                    has_usage: false,
                     interval_hours: Some(0),
-                    apply_error: None,
-                    stale: false,
+                    ..Default::default()
                 })
             })();
             shared.emit(Event::ProfileUpdated {
                 id,
                 is_import: true,
-                name_override: None,
                 result,
             });
         }) {
             fail_shared.emit(Event::ProfileUpdated {
                 id,
                 is_import: true,
-                name_override: None,
                 result: Err("系统资源不足，无法启动校验任务".into()),
             });
         }
@@ -224,88 +180,19 @@ impl Core {
     }
 
     pub fn update_profile(&mut self, id: u64) {
-        let Some(shared) = self.shared.clone() else {
-            return;
-        };
-        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else {
-            return;
-        };
-        if profile.url.trim().is_empty() || profile.updating {
-            return;
-        }
-        profile.updating = true;
-        let url = profile.url.clone();
-        self.reschedule();
-        let fail_shared = shared.clone();
-        if !spawn_worker(move || {
-            let result = download_into_profile(&shared, id, &url, true).map(|d| ProfileUpdate {
-                updated_secs: d.updated_secs,
-                nodes: d.nodes,
-                used_bytes: d.used_bytes,
-                total_bytes: d.total_bytes,
-                has_usage: d.has_usage,
-                interval_hours: d.interval_hours,
-                apply_error: d.apply_error,
-                stale: d.stale,
-            });
-            shared.emit(Event::ProfileUpdated {
-                id,
-                is_import: false,
-                name_override: None,
-                result,
-            });
-        }) {
-            fail_shared.emit(Event::ProfileUpdated {
-                id,
-                is_import: false,
-                name_override: None,
-                result: Err("系统资源不足，无法启动下载任务".into()),
-            });
+        let Some(shared) = &self.shared else { return };
+        if let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) {
+            queue_download(&mut self.downloads, shared, profile, DownloadKind::Update);
+            self.reschedule();
         }
     }
 
     pub fn update_all_profiles(&mut self) {
-        let Some(shared) = self.shared.clone() else {
-            return;
-        };
-        let mut tasks = Vec::new();
+        let Some(shared) = &self.shared else { return };
         for profile in &mut self.profiles {
-            if !profile.url.trim().is_empty() && !profile.updating {
-                profile.updating = true;
-                tasks.push((profile.id, profile.url.clone()));
-            }
+            queue_download(&mut self.downloads, shared, profile, DownloadKind::Update);
         }
         self.reschedule();
-        for (id, url) in tasks {
-            let shared = shared.clone();
-            let fail_shared = shared.clone();
-            if !spawn_worker(move || {
-                let result =
-                    download_into_profile(&shared, id, &url, true).map(|d| ProfileUpdate {
-                        updated_secs: d.updated_secs,
-                        nodes: d.nodes,
-                        used_bytes: d.used_bytes,
-                        total_bytes: d.total_bytes,
-                        has_usage: d.has_usage,
-                        interval_hours: d.interval_hours,
-                        apply_error: d.apply_error,
-                        stale: d.stale,
-                    });
-                shared.emit(Event::ProfileUpdated {
-                    id,
-                    is_import: false,
-                    name_override: None,
-                    result,
-                });
-            }) {
-                fail_shared.emit(Event::ProfileUpdated {
-                    id,
-                    is_import: false,
-                    name_override: None,
-                    result: Err("系统资源不足，无法启动下载任务".into()),
-                });
-            }
-        }
     }
 
     pub fn activate_profile(&mut self, id: u64) {
@@ -597,12 +484,50 @@ pub(super) fn spawn_scheduler(shared: Arc<Shared>, rx: Receiver<u64>) {
     });
 }
 
+fn queue_download(
+    downloads: &mut DownloadQueue,
+    shared: &Arc<Shared>,
+    profile: &mut Profile,
+    kind: DownloadKind,
+) {
+    if profile.updating || profile.url.trim().is_empty() {
+        return;
+    }
+    profile.updating = true;
+    let id = profile.id;
+    let url = profile.url.clone();
+    let is_import = matches!(kind, DownloadKind::Import { .. });
+    let runtime = shared.clone();
+    if !downloads.submit(move || {
+        let result = download_into_profile(&runtime, id, &url, kind);
+        runtime.emit(Event::ProfileUpdated {
+            id,
+            is_import,
+            result,
+        });
+    }) {
+        shared.emit(Event::ProfileUpdated {
+            id,
+            is_import,
+            result: Err("系统资源不足，无法启动下载任务".into()),
+        });
+    }
+}
+
 fn download_into_profile(
     shared: &Shared,
     id: u64,
     url: &str,
-    apply_if_active: bool,
-) -> Result<Downloaded, String> {
+    kind: DownloadKind,
+) -> Result<ProfileUpdate, String> {
+    // A queued request can outlive its runtime, profile or URL.
+    shared.ensure_running()?;
+    if shared.is_removed(id) || !shared.url_matches(id, url) {
+        return Ok(ProfileUpdate {
+            stale: true,
+            ..Default::default()
+        });
+    }
     let dl = profiles::download(url, &shared.paths.core_home)?;
     shared.ensure_running()?;
     let _ = fs::create_dir_all(&shared.paths.profiles_dir);
@@ -623,14 +548,14 @@ fn download_into_profile(
         }
     };
     if !committed {
-        return Ok(Downloaded {
+        return Ok(ProfileUpdate {
             stale: true,
             ..Default::default()
         });
     }
     let mut apply_error = None;
     let mut applied = false;
-    if apply_if_active {
+    if matches!(kind, DownloadKind::Update) {
         match apply_profile_if_active(shared, id, &dl.body, Some(url)) {
             Some(Ok(())) => applied = true,
             Some(Err(e)) => apply_error = Some(e),
@@ -640,14 +565,17 @@ fn download_into_profile(
     if applied {
         refresh_now(shared);
     }
-    Ok(Downloaded {
+    Ok(ProfileUpdate {
         updated_secs: now_unix(),
         nodes: profiles::count_proxies(&dl.body),
         used_bytes: dl.used_bytes,
         total_bytes: dl.total_bytes,
         has_usage: dl.has_usage,
         interval_hours: dl.interval_hours,
-        title: dl.name,
+        name_override: match kind {
+            DownloadKind::Import { keep_name: false } => dl.name,
+            _ => None,
+        },
         apply_error,
         stale: false,
     })
@@ -676,7 +604,6 @@ mod tests {
             tx.send(Event::ProfileUpdated {
                 id: 1,
                 is_import,
-                name_override: None,
                 result: Ok(ProfileUpdate {
                     interval_hours: Some(6),
                     ..Default::default()

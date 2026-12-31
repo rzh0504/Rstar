@@ -28,6 +28,7 @@ use self::events::Event;
 pub use self::events::{Notice, NoticeKind};
 use self::http::Api;
 use self::parser::{parse_connections, parse_proxies, parse_rule_providers, parse_rules};
+use crate::downloads::DownloadQueue;
 use crate::logfile::LogFile;
 use crate::model::*;
 
@@ -161,6 +162,7 @@ struct ConfigView {
 
 #[derive(Default)]
 struct ProfileUpdate {
+    name_override: Option<String>,
     updated_secs: u64,
     nodes: u32,
     used_bytes: u64,
@@ -202,6 +204,7 @@ pub struct Core {
     file_lock: Arc<Mutex<()>>,
     config_tx: Option<Sender<ConfigTask>>,
     pending_ports: VecDeque<u32>,
+    downloads: DownloadQueue,
     schedule_tx: Option<Sender<u64>>,
     auto_retry: HashMap<u64, (u32, u64)>,
     rx: Option<Receiver<Event>>,
@@ -257,6 +260,7 @@ impl Core {
             file_lock: Arc::new(Mutex::new(())),
             config_tx: None,
             pending_ports: VecDeque::new(),
+            downloads: DownloadQueue::default(),
             schedule_tx: None,
             auto_retry: HashMap::new(),
             rx: None,
