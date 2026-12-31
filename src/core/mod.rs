@@ -164,7 +164,6 @@ struct ConfigView {
 struct ProfileUpdate {
     name_override: Option<String>,
     updated_secs: u64,
-    nodes: u32,
     used_bytes: u64,
     total_bytes: Option<u64>,
     has_usage: bool,
@@ -176,7 +175,7 @@ struct ProfileUpdate {
 pub struct LocalSave {
     pub id: u64,
     pub snapshot: Arc<str>,
-    pub result: Result<u32, String>,
+    pub result: Result<(), String>,
 }
 
 pub struct Core {
@@ -565,10 +564,7 @@ fn refresh_proxies_quiet(shared: &Shared) {
 
 fn refresh_proxies_with(shared: &Shared, report: bool) {
     match shared.api.get_proxies() {
-        Ok(value) => {
-            let (groups, nodes) = parse_proxies(&value);
-            shared.emit(Event::Proxies { groups, nodes });
-        }
+        Ok(value) => shared.emit(Event::Proxies(parse_proxies(&value))),
         Err(e) => {
             if report {
                 shared.emit(Event::Toast {

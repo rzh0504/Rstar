@@ -528,10 +528,7 @@ pub(super) fn spawn_poller(shared: Arc<Shared>) {
                         version: sync.version,
                     });
                     drop(guard);
-                    shared.emit(Event::Proxies {
-                        groups: sync.groups,
-                        nodes: sync.nodes,
-                    });
+                    shared.emit(Event::Proxies(sync.groups));
                     refresh_rules(&shared);
                     return;
                 }
@@ -569,18 +566,16 @@ struct InitialSync {
     version: String,
     configs: ConfigView,
     groups: Vec<ProxyGroup>,
-    nodes: u32,
 }
 
 fn fetch_initial(shared: &Shared) -> Result<InitialSync, String> {
     let version = shared.api.version()?;
     let configs = get_configs(shared)?;
-    let (groups, nodes) = parse_proxies(&shared.api.get_proxies()?);
+    let groups = parse_proxies(&shared.api.get_proxies()?);
     Ok(InitialSync {
         version,
         configs,
         groups,
-        nodes,
     })
 }
 

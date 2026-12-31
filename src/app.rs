@@ -483,15 +483,15 @@ impl Rstar {
             });
             let Some(editor) = editor else {
                 match save.result {
-                    Ok(_) => self.notify_success("配置已保存"),
+                    Ok(()) => self.notify_success("配置已保存"),
                     Err(e) => self.notify_error(format!("保存配置失败：{e}")),
                 }
                 continue;
             };
             editor.saving = None;
             match save.result {
-                Ok(_) if editor.editor.text == save.snapshot.as_ref() => self.editor = None,
-                Ok(_) => {
+                Ok(()) if editor.editor.text == save.snapshot.as_ref() => self.editor = None,
+                Ok(()) => {
                     editor.original = save.snapshot.to_string();
                     editor.error = None;
                 }
@@ -1167,7 +1167,7 @@ mod tests {
             LocalSave {
                 id: 1,
                 snapshot,
-                result: Ok(0),
+                result: Ok(()),
             },
         )
     }

@@ -125,7 +125,6 @@ pub fn ensure_loaded(paths: &Paths) -> Vec<Profile> {
             name: DEFAULT_PROFILE_NAME.into(),
             url: String::new(),
             updated_secs: now_unix(),
-            nodes: 0,
             used_bytes: 0,
             total_bytes: None,
             has_usage: false,
@@ -188,7 +187,6 @@ fn read_meta(paths: &Paths) -> Vec<Profile> {
                 .unwrap_or("")
                 .to_string(),
             updated_secs: item.get("updated").and_then(Value::as_u64).unwrap_or(0),
-            nodes: item.get("nodes").and_then(Value::as_u64).unwrap_or(0) as u32,
             used_bytes,
             total_bytes,
             has_usage,
@@ -214,7 +212,6 @@ pub fn save(paths: &Paths, profiles: &[Profile]) {
                 "name": p.name,
                 "url": p.url,
                 "updated": p.updated_secs,
-                "nodes": p.nodes,
                 "used_bytes": p.used_bytes,
                 "total_bytes": p.total_bytes,
                 "unlimited": p.total_bytes == Some(0),
@@ -518,36 +515,6 @@ pub fn host_of(url: &str) -> String {
     let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     let host = host.rsplit('@').next().unwrap_or(host);
     host.to_string()
-}
-
-pub fn count_proxies(yaml: &str) -> u32 {
-    let mut in_section = false;
-    let mut item_indent: Option<usize> = None;
-    let mut count = 0u32;
-    for line in yaml.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let leading = line.len() - line.trim_start().len();
-        if leading == 0 {
-            in_section = trimmed.starts_with("proxies:");
-            item_indent = None;
-            continue;
-        }
-        if in_section
-            && let Some(rest) = trimmed.strip_prefix('-')
-            && (rest.is_empty() || rest.starts_with(' '))
-        {
-            if item_indent.is_none() {
-                item_indent = Some(leading);
-            }
-            if Some(leading) == item_indent {
-                count += 1;
-            }
-        }
-    }
-    count
 }
 
 pub struct Download {
@@ -972,7 +939,6 @@ mod tests {
             name: format!("p{id}"),
             url: String::new(),
             updated_secs: 0,
-            nodes: 0,
             used_bytes: 0,
             total_bytes: None,
             has_usage: false,
@@ -1044,7 +1010,6 @@ mod tests {
     #[test]
     fn injects_managed_keys_and_drops_profile_copies() {
         let yaml = "---\nmixed-port: 1234\nproxies:\n  - name: a\n    type: ss\nallow-lan: true\n# comment\nexternal-controller: 0.0.0.0:9090\nrules:\n  - MATCH,DIRECT\n";
-        assert_eq!(count_proxies(yaml), 1);
         let out = build_core_config(yaml, &test_runtime()).unwrap();
         let value: Value = serde_saphyr::from_str(&out).unwrap();
         assert_eq!(value["mixed-port"], 7890);

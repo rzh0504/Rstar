@@ -147,7 +147,6 @@ pub struct Profile {
     pub name: String,
     pub url: String,
     pub updated_secs: u64,
-    pub nodes: u32,
     pub used_bytes: u64,
     pub total_bytes: Option<u64>,
     pub has_usage: bool,

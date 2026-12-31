@@ -34,10 +34,7 @@ pub(super) enum Event {
     Configs(ConfigView),
     PortSettled,
     PortUnconfirmed,
-    Proxies {
-        groups: Vec<ProxyGroup>,
-        nodes: u32,
-    },
+    Proxies(Vec<ProxyGroup>),
     Rules(Vec<RuleEntry>),
     RuleProviders(Vec<RuleProvider>),
     TailscaleLogin(String),
@@ -133,15 +130,7 @@ impl Core {
                     self.status.allow_lan = cfg.allow_lan;
                     self.status.tun = cfg.tun;
                 }
-                Event::Proxies { groups, nodes } => {
-                    self.groups = groups;
-                    if let Some(active) = self.profiles.iter_mut().find(|p| p.active)
-                        && active.nodes != nodes
-                    {
-                        active.nodes = nodes;
-                        profiles_dirty = true;
-                    }
-                }
+                Event::Proxies(groups) => self.groups = groups,
                 Event::Rules(rules) => {
                     if self.rules != rules {
                         self.rules = rules;
@@ -252,7 +241,6 @@ impl Core {
                             if let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) {
                                 profile.updating = false;
                                 profile.updated_secs = upd.updated_secs;
-                                profile.nodes = upd.nodes;
                                 profile.used_bytes = upd.used_bytes;
                                 profile.total_bytes = upd.total_bytes;
                                 profile.has_usage = upd.has_usage;
@@ -345,8 +333,7 @@ impl Core {
                 },
                 Event::LocalProfileSaved(mut save) => {
                     if let Some(profile) = self.profiles.iter_mut().find(|p| p.id == save.id) {
-                        if let Ok(nodes) = save.result {
-                            profile.nodes = nodes;
+                        if save.result.is_ok() {
                             profile.updated_secs = now_unix();
                             profiles_dirty = true;
                         }

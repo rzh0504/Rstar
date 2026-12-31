@@ -1,11 +1,10 @@
 //! Decode Concord API responses into the client's model.
 
-use std::collections::HashSet;
 use std::path::Path;
 
 use serde_json::Value;
 
-use super::{BUILTIN_PROXIES, ConfigView};
+use super::ConfigView;
 use crate::model::*;
 
 pub(super) fn parse_configs(value: &Value) -> Result<ConfigView, String> {
@@ -32,9 +31,9 @@ pub(super) fn parse_configs(value: &Value) -> Result<ConfigView, String> {
     })
 }
 
-pub(super) fn parse_proxies(value: &Value) -> (Vec<ProxyGroup>, u32) {
+pub(super) fn parse_proxies(value: &Value) -> Vec<ProxyGroup> {
     let Some(map) = value.get("proxies").and_then(Value::as_object) else {
-        return (Vec::new(), 0);
+        return Vec::new();
     };
     let history_delay = |name: &str| -> Delay {
         let Some(history) = map
@@ -54,7 +53,6 @@ pub(super) fn parse_proxies(value: &Value) -> (Vec<ProxyGroup>, u32) {
         Delay::from_ms(delay)
     };
     let mut groups = Vec::new();
-    let mut nodes = HashSet::new();
     for (name, entry) in map {
         if let Some(all) = entry.get("all").and_then(Value::as_array) {
             let hidden = entry
@@ -129,11 +127,9 @@ pub(super) fn parse_proxies(value: &Value) -> (Vec<ProxyGroup>, u32) {
                 fixed,
                 icon,
             });
-        } else if !BUILTIN_PROXIES.contains(&name.as_str()) {
-            nodes.insert(name.clone());
         }
     }
-    (groups, nodes.len() as u32)
+    groups
 }
 
 pub(super) fn parse_rules(value: &Value) -> Vec<RuleEntry> {
@@ -329,8 +325,7 @@ mod tests {
             }}"#,
         )
         .unwrap();
-        let (groups, nodes) = parse_proxies(&value);
-        assert_eq!(nodes, 2);
+        let groups = parse_proxies(&value);
         assert_eq!(groups.len(), 3);
         let auto = groups.iter().find(|g| g.name == "Auto").unwrap();
         assert_eq!(auto.kind, GroupKind::UrlTest);

@@ -274,7 +274,6 @@ fn group_header(
                 {
                     events.hide = Some(gi);
                 }
-                widgets::tag(ui, group.nodes.len(), widgets::TagTone::Neutral);
                 let chevron = if params.open {
                     IconName::ChevronDown
                 } else {

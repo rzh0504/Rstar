@@ -89,7 +89,6 @@ impl Core {
             name: provisional,
             url,
             updated_secs: 0,
-            nodes: 0,
             used_bytes: 0,
             total_bytes: None,
             has_usage: false,
@@ -125,13 +124,11 @@ impl Core {
         } else {
             name.trim().to_string()
         };
-        let nodes = profiles::count_proxies(&content);
         self.profiles.push(Profile {
             id,
             name,
             url: String::new(),
             updated_secs: now_unix(),
-            nodes,
             used_bytes: 0,
             total_bytes: None,
             has_usage: false,
@@ -159,7 +156,6 @@ impl Core {
                     .map_err(|e| format!("保存配置文件失败：{e}"))?;
                 Ok(ProfileUpdate {
                     updated_secs: now_unix(),
-                    nodes,
                     interval_hours: Some(0),
                     ..Default::default()
                 })
@@ -262,7 +258,7 @@ impl Core {
         let snapshot = Arc::<str>::from(content);
         let content = snapshot.clone();
         if !spawn_worker(move || {
-            let result = (|| -> Result<u32, String> {
+            let result = (|| {
                 let _ = fs::create_dir_all(&shared.paths.core_home);
                 let pending = temp_config_path(&shared, &format!("pending-edit-{id}"));
                 if let Err(e) = fs::write(&pending, content.as_bytes()) {
@@ -274,8 +270,7 @@ impl Core {
                 valid?;
                 fs::create_dir_all(&shared.paths.profiles_dir)
                     .map_err(|e| format!("创建配置目录失败：{e}"))?;
-                shared.commit_file(Some(id), &content)?;
-                Ok(profiles::count_proxies(&content))
+                shared.commit_file(Some(id), &content)
             })();
             if result.is_ok() {
                 match apply_profile_if_active(&shared, id, &content, None) {
@@ -567,7 +562,6 @@ fn download_into_profile(
     }
     Ok(ProfileUpdate {
         updated_secs: now_unix(),
-        nodes: profiles::count_proxies(&dl.body),
         used_bytes: dl.used_bytes,
         total_bytes: dl.total_bytes,
         has_usage: dl.has_usage,
