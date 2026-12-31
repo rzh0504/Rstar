@@ -196,6 +196,12 @@ mod imp {
 
     /// Returns the name of the process listening on `port`, if it can be determined.
     pub fn port_owner_name(port: u16) -> Option<String> {
+        let pid = port_owner_pid(port)?;
+        process_name(pid).or_else(|| Some(format!("PID {pid}")))
+    }
+
+    /// IPv4 listeners that can accept connections to 127.0.0.1.
+    pub fn port_owner_pid(port: u16) -> Option<u32> {
         const AF_INET: u32 = 2;
         const TCP_TABLE_OWNER_PID_LISTENER: u32 = 3;
         let mut size: u32 = 0;
@@ -235,9 +241,10 @@ mod imp {
         for i in 0..count {
             let row = unsafe { &*rows.add(i) };
             let local_port = u16::from_be((row.local_port & 0xFFFF) as u16);
-            if local_port == port {
-                return process_name(row.owning_pid)
-                    .or_else(|| Some(format!("PID {}", row.owning_pid)));
+            if local_port == port
+                && matches!(row.local_addr.to_ne_bytes(), [0, 0, 0, 0] | [127, 0, 0, 1])
+            {
+                return Some(row.owning_pid);
             }
         }
         None
@@ -517,6 +524,7 @@ mod tests {
     fn finds_owner_of_listening_port() {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
+        assert_eq!(super::port_owner_pid(port), Some(std::process::id()));
         let owner = super::port_owner_name(port);
         assert!(owner.is_some(), "expected an owner process for port {port}");
     }

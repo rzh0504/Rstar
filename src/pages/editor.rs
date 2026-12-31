@@ -72,7 +72,7 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
     }
     let mut win_action = None;
     let mut save =
-        ui.shortcut_pressed(Shortcut::command('s')) && state.modified() && !state.saving;
+        ui.shortcut_pressed(Shortcut::command('s')) && state.modified() && state.saving.is_none();
     let mut do_format = ui.shortcut_pressed(format_shortcut);
     let mut cancel = false;
     let mut close_editor = false;
@@ -162,10 +162,14 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
                                 }
                                 let modified = state.modified();
                                 if ui
-                                    .button(if state.saving { "校验中…" } else { "保存" })
+                                    .button(if state.saving.is_some() {
+                                        "校验中…"
+                                    } else {
+                                        "保存"
+                                    })
                                     .icon(IconName::Save)
                                     .primary()
-                                    .disabled(!modified || state.saving)
+                                    .disabled(!modified || state.saving.is_some())
                                     .clicked()
                                 {
                                     save = true;
@@ -371,18 +375,18 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
         }
     }
     if save {
-        let content = state.editor.text.clone();
         state.error = None;
         let result = match state.kind {
-            EditorKind::Profile => {
-                let result = app.core.save_profile_local(state.profile_id, content);
-                if result.is_ok() {
-                    state.saving = true;
-                }
-                result
-            }
-            EditorKind::Override => app.core.save_profile_override(state.profile_id, content),
-            EditorKind::Script => app.core.save_profile_script(state.profile_id, content),
+            EditorKind::Profile => app
+                .core
+                .save_profile_local(state.profile_id, &state.editor.text)
+                .map(|snapshot| state.saving = Some(snapshot)),
+            EditorKind::Override => app
+                .core
+                .save_profile_override(state.profile_id, state.editor.text.clone()),
+            EditorKind::Script => app
+                .core
+                .save_profile_script(state.profile_id, state.editor.text.clone()),
         };
         match result {
             Ok(()) => {

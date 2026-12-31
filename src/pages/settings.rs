@@ -84,7 +84,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 let mut port = app
                     .settings_ui
                     .pending_port
-                    .map_or(app.core.status.mixed_port, |(p, _)| p);
+                    .map_or_else(|| app.core.requested_mixed_port(), |(p, _)| p);
                 let mut changed = false;
                 let mut commit = false;
                 widgets::setting_row(
@@ -105,15 +105,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 if changed {
                     if commit {
                         app.settings_ui.pending_port = None;
-                        if port != app.core.status.mixed_port {
-                            app.core.set_mixed_port(port);
-                        }
+                        app.core.set_mixed_port(port);
                     } else {
                         app.settings_ui.pending_port = Some((port, Instant::now() + INPUT_DEBOUNCE));
                     }
                 } else if commit
                     && let Some((draft, _)) = app.settings_ui.pending_port.take()
-                    && draft != app.core.status.mixed_port
                 {
                     app.core.set_mixed_port(draft);
                 }

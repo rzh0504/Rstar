@@ -249,85 +249,26 @@ pub fn move_profile(profiles: &mut Vec<Profile>, id: u64, target_id: u64, after:
     true
 }
 
-/// Builds the core config YAML: the profile with Rstar-managed top-level keys injected.
+/// Only the generated runtime copy is serialized. The original subscription stays intact.
 pub fn build_core_config(profile_yaml: &str, cfg: &RuntimeConfig) -> Result<String, String> {
-    validate_tailscale_config(&cfg.tailscale)?;
-    let tun = managed_tun_block(profile_yaml, cfg.tun);
-    let managed = [
-        ("mixed-port", cfg.mixed_port.to_string()),
-        ("allow-lan", cfg.allow_lan.to_string()),
-        (
-            "external-controller",
-            format!("127.0.0.1:{}", cfg.controller_port),
-        ),
-        ("secret", format!("\"{}\"", cfg.secret)),
-        ("unified-delay", cfg.unified_delay.to_string()),
-        ("memory-watchdog", cfg.watchdog.to_string()),
-        (
-            "memory-limit",
-            if cfg.watchdog {
-                (u64::from(cfg.memory_limit_mb) * 1024 * 1024).to_string()
-            } else {
-                "0".into()
-            },
-        ),
-        ("tun", tun),
-        ("mesh", managed_mesh_block(&cfg.tailscale)),
-    ];
-    Ok(inject_managed(profile_yaml, &managed))
+    build_core_config_with(profile_yaml, "", "", cfg)
 }
 
-fn managed_tun_block(yaml: &str, enabled: bool) -> String {
-    let mut body = Vec::new();
-    let mut indent = 2usize;
-    let mut lines = yaml.lines().peekable();
-    while let Some(line) = lines.next() {
-        if line.starts_with(' ') || line.starts_with('\t') {
-            continue;
-        }
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("tun:")
-            && rest.trim().is_empty()
-        {
-            let mut child_indent = None;
-            while let Some(&next) = lines.peek() {
-                let next_trimmed = next.trim_start();
-                if !next.starts_with(' ') && !next.starts_with('\t') {
-                    break;
-                }
-                let line = lines.next().unwrap_or_default();
-                if next_trimmed.is_empty() {
-                    body.push(line.to_string());
-                    continue;
-                }
-                let leading = line.len() - next_trimmed.len();
-                let at_child = *child_indent.get_or_insert(leading) == leading;
-                if at_child && next_trimmed.starts_with("enable:") {
-                    continue;
-                }
-                indent = leading.min(indent).max(2);
-                body.push(line.to_string());
-            }
-            break;
-        }
+fn managed_tun(mut tun: Value, enabled: bool) -> Result<Value, String> {
+    if tun.is_null() {
+        tun = json!({});
     }
-    if body.iter().all(|line| line.trim().is_empty()) {
-        body = vec![
-            "  auto-detect-interface: true".into(),
-            "  auto-route: true".into(),
-            "  dns-hijack:".into(),
-            "  - any:53".into(),
-            "  stack: gvisor".into(),
-        ];
-        indent = 2;
+    let Some(options) = tun.as_object_mut() else {
+        return Err("tun 必须是 YAML 映射".into());
+    };
+    options.insert("enable".into(), enabled.into());
+    if options.len() == 1 {
+        options.insert("auto-detect-interface".into(), true.into());
+        options.insert("auto-route".into(), true.into());
+        options.insert("dns-hijack".into(), json!(["any:53"]));
+        options.insert("stack".into(), "gvisor".into());
     }
-    let mut out = vec![format!("{}enable: {enabled}", " ".repeat(indent))];
-    out.extend(body);
-    out.join("\n")
-}
-
-fn yaml_scalar(value: &str) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| format!("\"{value}\""))
+    Ok(tun)
 }
 
 /// Parses a comma- or whitespace-separated list of TCP/UDP ports.
@@ -344,59 +285,38 @@ pub fn parse_port_list(text: &str) -> Vec<u16> {
     out
 }
 
-fn managed_mesh_block(ts: &TailscaleConfig) -> String {
-    let mut out = vec!["  tailscale:".to_string()];
+fn managed_tailscale(ts: &TailscaleConfig) -> Value {
+    let mut out = json!({ "enable": ts.enabled });
     if !ts.enabled {
-        out.push("    enable: false".into());
-        return out.join("\n");
+        return out;
     }
-    out.push("    enable: true".into());
     for (key, value) in [
         ("auth-key", &ts.auth_key),
         ("hostname", &ts.hostname),
         ("control-url", &ts.control_url),
+        ("exit-node", &ts.exit_node),
+        ("dialer-proxy", &ts.dialer_proxy),
     ] {
-        let value = value.trim();
-        if !value.is_empty() {
-            out.push(format!("    {key}: {}", yaml_scalar(value)));
+        if !value.trim().is_empty() {
+            out[key] = value.trim().into();
         }
     }
-    if ts.accept_routes {
-        out.push("    accept-routes: true".into());
-    }
-    let exit_node = ts.exit_node.trim();
-    if !exit_node.is_empty() {
-        out.push(format!("    exit-node: {}", yaml_scalar(exit_node)));
-    }
-    if ts.exit_node_allow_lan_access {
-        out.push("    exit-node-allow-lan-access: true".into());
-    }
-    if ts.ephemeral {
-        out.push("    ephemeral: true".into());
-    }
-    let dialer = ts.dialer_proxy.trim();
-    if !dialer.is_empty() {
-        out.push(format!("    dialer-proxy: {}", yaml_scalar(dialer)));
-    }
-    let tcp = parse_port_list(&ts.inbound_tcp);
-    let udp = parse_port_list(&ts.inbound_udp);
-    if !tcp.is_empty() || !udp.is_empty() {
-        out.push("    inbound:".into());
-        let list = |ports: &[u16]| {
-            ports
-                .iter()
-                .map(u16::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-        if !tcp.is_empty() {
-            out.push(format!("      tcp: [{}]", list(&tcp)));
-        }
-        if !udp.is_empty() {
-            out.push(format!("      udp: [{}]", list(&udp)));
+    for (key, enabled) in [
+        ("accept-routes", ts.accept_routes),
+        ("exit-node-allow-lan-access", ts.exit_node_allow_lan_access),
+        ("ephemeral", ts.ephemeral),
+    ] {
+        if enabled {
+            out[key] = true.into();
         }
     }
-    out.join("\n")
+    for (key, text) in [("tcp", &ts.inbound_tcp), ("udp", &ts.inbound_udp)] {
+        let ports = parse_port_list(text);
+        if !ports.is_empty() {
+            out["inbound"][key] = ports.into();
+        }
+    }
+    out
 }
 
 /// Builds the core config after applying the profile's override YAML and JS script.
@@ -406,8 +326,19 @@ pub fn build_core_config_with(
     script: &str,
     cfg: &RuntimeConfig,
 ) -> Result<String, String> {
-    let prepared = prepare_profile_yaml(profile_yaml, override_yaml, script)?;
-    build_core_config(&prepared, cfg)
+    validate_tailscale_config(&cfg.tailscale)?;
+    let mut config = prepare_profile_yaml(profile_yaml, override_yaml, script)?;
+    config["mixed-port"] = cfg.mixed_port.into();
+    config["allow-lan"] = cfg.allow_lan.into();
+    config["external-controller"] = format!("127.0.0.1:{}", cfg.controller_port).into();
+    config["secret"] = cfg.secret.as_str().into();
+    config["unified-delay"] = cfg.unified_delay.into();
+    config["memory-watchdog"] = cfg.watchdog.into();
+    let limit = if cfg.watchdog { cfg.memory_limit_mb } else { 0 };
+    config["memory-limit"] = (u64::from(limit) * 1024 * 1024).into();
+    config["tun"] = managed_tun(config["tun"].take(), cfg.tun)?;
+    config["mesh"] = json!({ "tailscale": managed_tailscale(&cfg.tailscale) });
+    serde_saphyr::to_string(&config).map_err(|e| format!("生成 YAML 失败：{e}"))
 }
 
 const SCRIPT_TIMEOUT: Duration = Duration::from_millis(2000);
@@ -467,22 +398,17 @@ pub fn validate_script_syntax(script: &str) -> Result<(), String> {
     })
 }
 
-/// Applies override YAML and the JS script to a profile YAML document, returning YAML text.
-pub fn prepare_profile_yaml(
+/// Apply overrides and scripts before injecting the client-managed fields.
+fn prepare_profile_yaml(
     profile_yaml: &str,
     override_yaml: &str,
     script: &str,
-) -> Result<String, String> {
+) -> Result<Value, String> {
     let has_override = !override_yaml.trim().is_empty();
     let has_script = !script.trim().is_empty();
-    if !has_override && !has_script {
-        return Ok(profile_yaml.to_string());
-    }
-    let base = parse_yaml_value(profile_yaml, "订阅配置")?;
-    let Some(base) = base.as_object() else {
+    let Value::Object(mut config) = parse_yaml_value(profile_yaml, "订阅配置")? else {
         return Err("订阅配置顶层必须是 YAML 映射".into());
     };
-    let mut config = base.clone();
     if has_override {
         let patch = parse_yaml_value(override_yaml, "覆写配置")?;
         let Some(patch) = patch.as_object() else {
@@ -502,7 +428,7 @@ pub fn prepare_profile_yaml(
         }
         merged = value;
     }
-    serde_saphyr::to_string(&merged).map_err(|e| format!("生成 YAML 失败：{e}"))
+    Ok(merged)
 }
 
 fn merge_override(base: &mut Map<String, Value>, patch: &Map<String, Value>) -> Result<(), String> {
@@ -578,51 +504,6 @@ fn run_script(config_json: &str, script: &str) -> Result<String, String> {
             }
         }
     })
-}
-
-/// Replaces or prepends the given top-level scalar keys, leaving the rest of the YAML intact.
-pub fn inject_managed(yaml: &str, managed: &[(&str, String)]) -> String {
-    let mut out: Vec<String> = Vec::new();
-    let mut lines = yaml.lines().peekable();
-    if lines.peek().is_some_and(|line| line.trim_end() == "---") {
-        out.push(lines.next().unwrap_or_default().to_string());
-    }
-    for (key, value) in managed {
-        if value.contains('\n') {
-            out.push(format!("{key}:"));
-            out.extend(value.lines().map(str::to_string));
-        } else {
-            out.push(format!("{key}: {value}"));
-        }
-    }
-    while let Some(line) = lines.next() {
-        let trimmed_start = line.trim_start();
-        let is_top = !line.starts_with(' ')
-            && !line.starts_with('\t')
-            && !trimmed_start.is_empty()
-            && !trimmed_start.starts_with('#');
-        if is_top
-            && let Some(idx) = line.find(':')
-        {
-            let key = line[..idx].trim().trim_matches('"').trim_matches('\'');
-            if managed.iter().any(|(managed_key, _)| *managed_key == key) {
-                while let Some(next) = lines.peek() {
-                    if next.starts_with(' ') || next.starts_with('\t') {
-                        lines.next();
-                    } else {
-                        break;
-                    }
-                }
-                continue;
-            }
-        }
-        out.push(line.to_string());
-    }
-    let mut text = out.join("\n");
-    if !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text
 }
 
 pub fn host_of(url: &str) -> String {
@@ -1055,6 +936,22 @@ fn quiet(cmd: &mut Command) {
 }
 
 #[cfg(test)]
+pub(super) fn test_runtime() -> RuntimeConfig {
+    RuntimeConfig {
+        mixed_port: 7890,
+        allow_lan: false,
+        watchdog: true,
+        memory_limit_mb: 48,
+        unified_delay: true,
+        controller_port: 19090,
+        secret: "s3cret".into(),
+        active_id: 1,
+        tun: false,
+        tailscale: TailscaleConfig::default(),
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1140,72 +1037,55 @@ mod tests {
 
     #[test]
     fn injects_managed_keys_and_drops_profile_copies() {
-        let yaml = "mixed-port: 1234\nproxies:\n  - name: a\n    type: ss\nallow-lan: true\n# keep me\nexternal-controller: 0.0.0.0:9090\nrules:\n  - MATCH,DIRECT\n";
-        let cfg = RuntimeConfig {
-            mixed_port: 7890,
-            allow_lan: false,
-            watchdog: true,
-            memory_limit_mb: 48,
-            unified_delay: true,
-            controller_port: 19090,
-            secret: "s3cret".into(),
-            active_id: 1,
-            tun: false,
-            tailscale: TailscaleConfig::default(),
-        };
-        let out = build_core_config(yaml, &cfg).unwrap();
-        assert!(out.starts_with("mixed-port: 7890\n"));
-        assert!(out.contains("allow-lan: false\n"));
-        assert!(out.contains("external-controller: 127.0.0.1:19090\n"));
-        assert!(out.contains("secret: \"s3cret\"\n"));
-        assert!(out.contains("unified-delay: true\n"));
-        assert!(out.contains("memory-watchdog: true\n"));
-        assert!(out.contains("memory-limit: 50331648\n"));
-        assert!(!out.contains("mixed-port: 1234"));
-        assert!(!out.contains("allow-lan: true"));
-        assert!(!out.contains("0.0.0.0:9090"));
-        assert!(out.contains("  - name: a\n    type: ss\n"));
-        assert!(out.contains("# keep me\n"));
-        assert!(out.contains("rules:\n  - MATCH,DIRECT\n"));
+        let yaml = "---\nmixed-port: 1234\nproxies:\n  - name: a\n    type: ss\nallow-lan: true\n# comment\nexternal-controller: 0.0.0.0:9090\nrules:\n  - MATCH,DIRECT\n";
+        let out = build_core_config(yaml, &test_runtime()).unwrap();
+        let value: Value = serde_saphyr::from_str(&out).unwrap();
+        assert_eq!(value["mixed-port"], 7890);
+        assert_eq!(value["allow-lan"], false);
+        assert_eq!(value["external-controller"], "127.0.0.1:19090");
+        assert_eq!(value["secret"], "s3cret");
+        assert_eq!(value["unified-delay"], true);
+        assert_eq!(value["memory-watchdog"], true);
+        assert_eq!(value["memory-limit"], 50331648);
+        assert_eq!(value["proxies"], json!([{"name":"a", "type":"ss"}]));
+        assert_eq!(value["rules"], json!(["MATCH,DIRECT"]));
+        assert_eq!(value["tun"]["dns-hijack"], json!(["any:53"]));
     }
 
     #[test]
     fn manages_tun_enable_and_keeps_profile_options() {
-        let yaml = "tun:\n  enable: true\n  stack: gvisor\n  auto-route: true\nproxies:\n  - name: a\n    type: ss\n";
-        let cfg = RuntimeConfig {
-            mixed_port: 7890,
-            allow_lan: false,
-            watchdog: true,
-            memory_limit_mb: 48,
-            unified_delay: true,
-            controller_port: 19090,
-            secret: "s3cret".into(),
-            active_id: 1,
-            tun: false,
-            tailscale: TailscaleConfig::default(),
-        };
-        let out = build_core_config(yaml, &cfg).unwrap();
-        assert!(out.contains("tun:\n  enable: false\n  stack: gvisor\n  auto-route: true\n"));
-        assert!(!out.contains("enable: true"));
+        for tun in [
+            "tun:\n  enable: true\n  stack: system\n  auto-route: false",
+            "tun:\n    enable: true\n    stack: system\n    auto-route: false",
+            "tun: # settings\n  enable: true\n\n  stack: system\n  auto-route: false",
+            "tun: {enable: true, stack: system, auto-route: false}",
+        ] {
+            let yaml = format!("{tun}\nmode: rule\nrules:\n  - MATCH,DIRECT\n");
+            let out = build_core_config(&yaml, &test_runtime()).unwrap();
+            let value: Value = serde_saphyr::from_str(&out).unwrap();
+            assert_eq!(
+                value["tun"],
+                json!({"enable":false,"stack":"system","auto-route":false})
+            );
+            assert_eq!(value["mesh"], json!({"tailscale":{"enable":false}}));
+            assert_eq!(value["rules"], json!(["MATCH,DIRECT"]));
+            if let Some(bin) = std::env::var_os("RSTAR_CONCORD") {
+                let file = super::super::temp_path_in(&std::env::temp_dir(), "rstar-tun-test");
+                fs::write(&file, &out).unwrap();
+                let result = validate_profile(Path::new(&bin), &file);
+                let _ = fs::remove_file(file);
+                result.unwrap();
+            }
+        }
     }
 
     #[test]
     fn injects_tailscale_mesh_block() {
         let yaml = "mesh:\n  tailscale:\n    enable: false\nproxies:\n  - name: a\n    type: ss\n";
-        let mut cfg = RuntimeConfig {
-            mixed_port: 7890,
-            allow_lan: false,
-            watchdog: true,
-            memory_limit_mb: 48,
-            unified_delay: true,
-            controller_port: 19090,
-            secret: "s".into(),
-            active_id: 1,
-            tun: false,
-            tailscale: TailscaleConfig::default(),
-        };
+        let mut cfg = test_runtime();
         let disabled = build_core_config(yaml, &cfg).unwrap();
-        assert!(disabled.contains("mesh:\n  tailscale:\n    enable: false\nproxies:\n"));
+        let value: Value = serde_saphyr::from_str(&disabled).unwrap();
+        assert_eq!(value["mesh"]["tailscale"]["enable"], false);
 
         cfg.tailscale = TailscaleConfig {
             enabled: true,
@@ -1238,9 +1118,20 @@ mod tests {
     }
 
     #[test]
-    fn keeps_document_start_before_managed_keys() {        let yaml = "---\nproxies:\n  - name: a\n    type: ss\n";
-        let out = inject_managed(yaml, &[("mixed-port", "7890".into())]);
-        assert!(out.starts_with("---\nmixed-port: 7890\nproxies:\n"));
+    fn managed_fields_take_precedence_over_overrides_and_scripts() {
+        let out = build_core_config_with(
+            "---\ntun: {stack: system}\n",
+            "mixed-port: 4444\n",
+            "function main(c) { c.tun.enable = true; c.tun.mtu = 1400; }",
+            &test_runtime(),
+        )
+        .unwrap();
+        let value: Value = serde_saphyr::from_str(&out).unwrap();
+        assert_eq!(value["mixed-port"], 7890);
+        assert_eq!(
+            value["tun"],
+            json!({"enable":false,"stack":"system","mtu":1400})
+        );
     }
 
     #[test]
@@ -1255,8 +1146,7 @@ mod tests {
         let profile = "proxies:\n  - name: a\n    type: ss\nrules:\n  - MATCH,DIRECT\ndns:\n  enable: false\n";
         let override_yaml = "dns:\n  enable: true\nprepend-rules:\n  - DOMAIN-SUFFIX,example.com,DIRECT\nappend-proxies:\n  - name: b\n    type: ss\n";
         let script = "function main(config) { config['mode'] = 'global'; config.rules.push('MATCH,REJECT'); return config; }";
-        let out = prepare_profile_yaml(profile, override_yaml, script).unwrap();
-        let value: Value = serde_saphyr::from_str(&out).unwrap();
+        let value = prepare_profile_yaml(profile, override_yaml, script).unwrap();
         assert_eq!(value["dns"]["enable"], true);
         assert_eq!(value["mode"], "global");
         let rules = value["rules"].as_array().unwrap();

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
@@ -145,12 +146,12 @@ pub struct EditorState {
     pub original: String,
     pub error: Option<String>,
     pub confirm_discard: bool,
-    pub saving: bool,
+    pub saving: Option<Arc<str>>,
 }
 
 impl EditorState {
     pub fn modified(&self) -> bool {
-        self.editor.text != self.original
+        self.saving.is_some() || self.editor.text != self.original
     }
 }
 
@@ -358,12 +359,6 @@ impl Rstar {
         app
     }
 
-    fn commit_port(&mut self, port: u32) {
-        if port != self.core.status.mixed_port {
-            self.core.set_mixed_port(port);
-        }
-    }
-
     fn commit_memory_limit(&mut self, limit: u32) {
         if limit != self.settings.memory_limit {
             self.settings.memory_limit = limit;
@@ -374,7 +369,7 @@ impl Rstar {
 
     fn commit_all_pending_settings(&mut self) {
         if let Some((port, _)) = self.settings_ui.pending_port.take() {
-            self.commit_port(port);
+            self.core.set_mixed_port(port);
         }
         if let Some((limit, _)) = self.settings_ui.pending_memory_limit.take() {
             self.commit_memory_limit(limit);
@@ -386,7 +381,7 @@ impl Rstar {
         if let Some((port, deadline)) = self.settings_ui.pending_port {
             if force || now >= deadline {
                 self.settings_ui.pending_port = None;
-                self.commit_port(port);
+                self.core.set_mixed_port(port);
             } else {
                 ui.request_repaint_after(deadline.saturating_duration_since(now));
             }
@@ -407,7 +402,7 @@ impl Rstar {
             && now >= deadline
         {
             self.settings_ui.pending_port = None;
-            self.commit_port(port);
+            self.core.set_mixed_port(port);
         }
         if let Some((limit, deadline)) = self.settings_ui.pending_memory_limit
             && now >= deadline
@@ -472,28 +467,29 @@ impl Rstar {
         for notice in self.core.process() {
             self.push_notice(notice.message, notice.kind);
         }
-        if let Some((id, result)) = self.core.local_save.take() {
-            let matches = self.editor.as_ref().is_some_and(|editor| {
-                editor.kind == EditorKind::Profile && editor.profile_id == id
+        for save in std::mem::take(&mut self.core.local_saves) {
+            let editor = self.editor.as_mut().filter(|editor| {
+                editor.profile_id == save.id
+                    && editor
+                        .saving
+                        .as_ref()
+                        .is_some_and(|s| Arc::ptr_eq(s, &save.snapshot))
             });
-            match result {
-                Ok(()) => {
-                    if matches {
-                        self.editor = None;
-                    } else {
-                        self.notify_success("配置已保存");
-                    }
+            let Some(editor) = editor else {
+                match save.result {
+                    Ok(_) => self.notify_success("配置已保存"),
+                    Err(e) => self.notify_error(format!("保存配置失败：{e}")),
                 }
-                Err(e) => {
-                    if matches {
-                        if let Some(editor) = &mut self.editor {
-                            editor.saving = false;
-                            editor.error = Some(e);
-                        }
-                    } else {
-                        self.notify_error(format!("保存配置失败：{e}"));
-                    }
+                continue;
+            };
+            editor.saving = None;
+            match save.result {
+                Ok(_) if editor.editor.text == save.snapshot.as_ref() => self.editor = None,
+                Ok(_) => {
+                    editor.original = save.snapshot.to_string();
+                    editor.error = None;
                 }
+                Err(e) => editor.error = Some(e),
             }
         }
     }
@@ -523,7 +519,7 @@ impl Rstar {
 
     fn core_options(&self) -> CoreOptions {
         CoreOptions {
-            mixed_port: self.core.status.mixed_port,
+            mixed_port: self.core.requested_mixed_port(),
             allow_lan: self.core.status.allow_lan,
             watchdog: self.settings.watchdog,
             memory_limit_mb: self.settings.memory_limit,
@@ -554,12 +550,12 @@ impl Rstar {
 
     pub fn restart_core(&mut self) {
         if let Some(editor) = &mut self.editor
-            && editor.saving
+            && editor.saving.take().is_some()
         {
-            editor.saving = false;
             editor.error = Some("内核已重启，请重新保存".into());
         }
         self.commit_all_pending_settings();
+        self.sys_proxy.restore();
         self.start_core();
     }
 
@@ -632,7 +628,7 @@ impl Rstar {
             editor: crate::code_editor::CodeEditor::new(content),
             error: None,
             confirm_discard: false,
-            saving: false,
+            saving: None,
         });
         true
     }
@@ -1097,5 +1093,71 @@ impl Drop for Rstar {
     fn drop(&mut self) {
         #[cfg(not(test))]
         self.shutdown_services();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::LocalSave;
+
+    fn saving_editor() -> (Rstar, LocalSave) {
+        let mut app = Rstar::new_for_test();
+        let snapshot: Arc<str> = "mode: global".into();
+        app.editor = Some(EditorState {
+            profile_id: 1,
+            profile_name: "local".into(),
+            kind: EditorKind::Profile,
+            original: "mode: rule".into(),
+            editor: crate::code_editor::CodeEditor::new(snapshot.to_string()),
+            error: None,
+            confirm_discard: false,
+            saving: Some(snapshot.clone()),
+        });
+        (
+            app,
+            LocalSave {
+                id: 1,
+                snapshot,
+                result: Ok(0),
+            },
+        )
+    }
+
+    #[test]
+    fn save_ack_preserves_edits_made_during_validation() {
+        let (mut app, save) = saving_editor();
+        app.editor.as_mut().unwrap().editor.text = "mode: direct".into();
+        app.core.local_saves.push(save);
+        app.drain_core();
+        let editor = app.editor.as_ref().unwrap();
+        assert_eq!(editor.original, "mode: global");
+        assert_eq!(editor.editor.text, "mode: direct");
+        assert!(editor.modified());
+        assert!(editor.saving.is_none());
+    }
+
+    #[test]
+    fn only_the_matching_save_can_close_the_editor() {
+        let (mut app, save) = saving_editor();
+        let (_, older_save) = saving_editor();
+        app.core.local_saves.push(older_save);
+        app.drain_core();
+        assert!(app.editor.as_ref().unwrap().saving.is_some());
+        app.core.local_saves.push(save);
+        app.drain_core();
+        assert!(app.editor.is_none());
+    }
+
+    #[test]
+    fn failed_save_keeps_the_original_baseline_and_allows_retry() {
+        let (mut app, mut save) = saving_editor();
+        save.result = Err("validation failed".into());
+        app.core.local_saves.push(save);
+        app.drain_core();
+        let editor = app.editor.as_ref().unwrap();
+        assert_eq!(editor.original, "mode: rule");
+        assert_eq!(editor.error.as_deref(), Some("validation failed"));
+        assert!(editor.saving.is_none());
     }
 }

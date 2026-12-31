@@ -69,6 +69,7 @@ struct Shared {
     child: Mutex<Option<Child>>,
     _job: Option<crate::winutil::KillOnClose>,
     config_lock: Mutex<()>,
+    file_lock: Arc<Mutex<()>>,
     removed: Mutex<HashSet<u64>>,
     profile_urls: Mutex<HashMap<u64, String>>,
     poll_active: Arc<AtomicBool>,
@@ -86,6 +87,26 @@ impl Shared {
         }
     }
 
+    // A stop flag belongs to exactly one runtime and is never reset. Only hold the
+    // cross-runtime lock for the final file operation, never for validation or HTTP.
+    fn commit_file(&self, profile_id: Option<u64>, content: &str) -> Result<(), String> {
+        let _guard = self.file_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.ensure_running()?;
+        let path = match profile_id {
+            Some(id) if self.is_removed(id) => return Err("订阅已删除".into()),
+            Some(id) => self.paths.profile_file(id),
+            None => self.paths.core_config(),
+        };
+        crate::store::write_atomic(&path, content)
+    }
+
+    fn ensure_running(&self) -> Result<(), String> {
+        if self.stop.load(Ordering::Acquire) {
+            return Err("内核已停止，任务已取消".into());
+        }
+        Ok(())
+    }
+
     fn runtime(&self) -> profiles::RuntimeConfig {
         match self.runtime.lock() {
             Ok(guard) => guard.clone(),
@@ -101,6 +122,7 @@ impl Shared {
     }
 
     fn mark_removed(&self, id: u64) {
+        let _guard = self.file_lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(mut guard) = self.removed.lock() {
             guard.insert(id);
         }
@@ -165,6 +187,12 @@ struct Downloaded {
     stale: bool,
 }
 
+pub struct LocalSave {
+    pub id: u64,
+    pub snapshot: Arc<str>,
+    pub result: Result<u32, String>,
+}
+
 enum Event {
     Online {
         version: String,
@@ -173,6 +201,8 @@ enum Event {
         reason: String,
     },
     Configs(ConfigView),
+    PortSettled,
+    PortUnconfirmed,
     Proxies {
         groups: Vec<ProxyGroup>,
         nodes: u32,
@@ -209,11 +239,7 @@ enum Event {
         id: u64,
         result: Result<(), String>,
     },
-    LocalProfileSaved {
-        id: u64,
-        nodes: u32,
-        result: Result<(), String>,
-    },
+    LocalProfileSaved(LocalSave),
     AutoUpdateTick,
 }
 
@@ -239,10 +265,11 @@ pub struct Core {
     pub memory_mb: f32,
     pub testing: HashSet<String>,
     pub testing_nodes: HashSet<String>,
-    /// Outcome of the latest background local-profile save, consumed by the editor UI.
-    pub local_save: Option<(u64, Result<(), String>)>,
+    pub local_saves: Vec<LocalSave>,
     shared: Option<Arc<Shared>>,
+    file_lock: Arc<Mutex<()>>,
     config_tx: Option<Sender<ConfigTask>>,
+    pending_ports: VecDeque<u32>,
     schedule_tx: Option<Sender<u64>>,
     auto_retry: HashMap<u64, (u32, u64)>,
     rx: Option<Receiver<Event>>,
@@ -293,9 +320,11 @@ impl Core {
             memory_mb: 0.0,
             testing: HashSet::new(),
             testing_nodes: HashSet::new(),
-            local_save: None,
+            local_saves: Vec::new(),
             shared: None,
+            file_lock: Arc::new(Mutex::new(())),
             config_tx: None,
+            pending_ports: VecDeque::new(),
             schedule_tx: None,
             auto_retry: HashMap::new(),
             rx: None,
@@ -304,6 +333,44 @@ impl Core {
             waker_set: false,
             poll_active: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    fn new_shared(
+        &self,
+        bin: PathBuf,
+        tx: Sender<Event>,
+        runtime: profiles::RuntimeConfig,
+        child: Option<Child>,
+    ) -> Arc<Shared> {
+        let job = child
+            .as_ref()
+            .and_then(|child| crate::winutil::KillOnClose::new().filter(|job| job.assign(child)));
+        Arc::new(Shared {
+            api: Api {
+                port: runtime.controller_port,
+                secret: runtime.secret.clone(),
+            },
+            bin,
+            paths: self.paths.clone(),
+            tx,
+            waker: Mutex::new(None),
+            stop: Arc::new(AtomicBool::new(false)),
+            runtime: Mutex::new(runtime),
+            child: Mutex::new(child),
+            _job: job,
+            config_lock: Mutex::new(()),
+            file_lock: self.file_lock.clone(),
+            removed: Mutex::new(HashSet::new()),
+            profile_urls: Mutex::new(
+                self.profiles
+                    .iter()
+                    .map(|p| (p.id, p.url.clone()))
+                    .collect(),
+            ),
+            poll_active: self.poll_active.clone(),
+            traffic_up_bytes: AtomicU64::new(0),
+            traffic_down_bytes: AtomicU64::new(0),
+        })
     }
 
     /// Spawns the Concord sidecar and starts the API bridge threads.
@@ -387,16 +454,14 @@ impl Core {
             .find(|p| p.active)
             .map(|p| p.id)
             .unwrap_or(1);
-        let port = free_port();
-        let secret = random_secret();
         let runtime = profiles::RuntimeConfig {
             mixed_port,
             allow_lan: opts.allow_lan,
             watchdog: opts.watchdog,
             memory_limit_mb: opts.memory_limit_mb,
             unified_delay: opts.unified_delay,
-            controller_port: port,
-            secret: secret.clone(),
+            controller_port: free_port(),
+            secret: random_secret(),
             active_id,
             tun: opts.tun,
             tailscale,
@@ -432,7 +497,7 @@ impl Core {
                 }
             };
         let _ = fs::create_dir_all(&self.paths.core_home);
-        if let Err(e) = fs::write(self.paths.core_config(), &config_text) {
+        if let Err(e) = crate::store::write_atomic(&self.paths.core_config(), &config_text) {
             let _ = tx.send(Event::Toast {
                 message: format!("写入内核配置失败：{e}"),
                 kind: NoticeKind::Error,
@@ -459,26 +524,7 @@ impl Core {
         match cmd.spawn() {
             Ok(mut child) => {
                 let stderr = child.stderr.take();
-                let job = crate::winutil::KillOnClose::new().filter(|job| job.assign(&child));
-                let shared = Arc::new(Shared {
-                    api: Api { port, secret },
-                    bin,
-                    paths: self.paths.clone(),
-                    tx,
-                    waker: Mutex::new(None),
-                    stop: Arc::new(AtomicBool::new(false)),
-                    runtime: Mutex::new(runtime),
-                    child: Mutex::new(Some(child)),
-                    _job: job,
-                    config_lock: Mutex::new(()),
-                    removed: Mutex::new(HashSet::new()),
-                    profile_urls: Mutex::new(
-                        self.profiles.iter().map(|p| (p.id, p.url.clone())).collect(),
-                    ),
-                    poll_active: self.poll_active.clone(),
-                    traffic_up_bytes: AtomicU64::new(0),
-                    traffic_down_bytes: AtomicU64::new(0),
-                });
+                let shared = self.new_shared(bin, tx, runtime, Some(child));
                 if let Some(stderr) = stderr {
                     spawn_stderr_thread(stderr, shared.clone());
                 }
@@ -575,11 +621,20 @@ impl Core {
         for event in events {
             match event {
                 Event::Online { version } => {
+                    if self
+                        .shared
+                        .as_ref()
+                        .is_some_and(|s| s.stop.load(Ordering::Acquire))
+                    {
+                        continue;
+                    }
                     self.status.running = true;
                     self.status.version = version;
                 }
                 Event::Offline { reason } => {
                     self.status.running = false;
+                    self.status.version.clear();
+                    self.pending_ports.clear();
                     self.testing.clear();
                     self.testing_nodes.clear();
                     let old = std::mem::take(&mut self.connections);
@@ -590,6 +645,19 @@ impl Core {
                             kind: NoticeKind::Error,
                         });
                     }
+                }
+                Event::PortUnconfirmed => {
+                    // Suspend the system proxy until the controller and listener agree again.
+                    if self.status.running
+                        && let Some(shared) = &self.shared
+                    {
+                        self.status.running = false;
+                        self.status.version.clear();
+                        spawn_poller(shared.clone());
+                    }
+                }
+                Event::PortSettled => {
+                    self.pending_ports.pop_front();
                 }
                 Event::Configs(cfg) => {
                     self.status.mode = cfg.mode;
@@ -821,19 +889,17 @@ impl Core {
                         kind: NoticeKind::Error,
                     }),
                 },
-                Event::LocalProfileSaved { id, nodes, result } => {
-                    if !self.profiles.iter().any(|p| p.id == id) {
-                        let _ = fs::remove_file(self.paths.profile_file(id));
-                        continue;
+                Event::LocalProfileSaved(mut save) => {
+                    if let Some(profile) = self.profiles.iter_mut().find(|p| p.id == save.id) {
+                        if let Ok(nodes) = save.result {
+                            profile.nodes = nodes;
+                            profile.updated_secs = now_unix();
+                            profiles_dirty = true;
+                        }
+                    } else {
+                        save.result = Err("订阅已删除".into());
                     }
-                    if result.is_ok()
-                        && let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id)
-                    {
-                        profile.nodes = nodes;
-                        profile.updated_secs = now_unix();
-                        profiles_dirty = true;
-                    }
-                    self.local_save = Some((id, result));
+                    self.local_saves.push(save);
                 }
             }
         }
@@ -1055,24 +1121,40 @@ impl Core {
         });
     }
 
+    /// Settings can show a pending edit while the system proxy keeps the confirmed port.
+    pub fn requested_mixed_port(&self) -> u32 {
+        self.pending_ports
+            .back()
+            .copied()
+            .unwrap_or(self.status.mixed_port)
+    }
+
     pub fn set_mixed_port(&mut self, port: u32) {
-        self.status.mixed_port = port;
-        self.enqueue_config(move |shared| {
-            let body = serde_json::json!({ "mixed-port": port }).to_string();
-            match shared.api.patch_configs(&body) {
-                Ok(()) => {
-                    shared.update_runtime(|rt| rt.mixed_port = port);
-                    refresh_configs(&shared);
-                }
-                Err(e) => {
-                    shared.emit(Event::Toast {
-                        message: format!("修改混合端口失败：{e}"),
-                        kind: NoticeKind::Error,
-                    });
-                    refresh_configs_quiet(&shared);
-                }
+        if port == self.requested_mixed_port() {
+            return;
+        }
+        if !self.status.running
+            && self
+                .shared
+                .as_ref()
+                .is_none_or(|s| s.stop.load(Ordering::Acquire))
+        {
+            self.status.mixed_port = port;
+            return;
+        }
+        let Some(tx) = &self.config_tx else { return };
+        let task: ConfigTask = Box::new(move |shared| {
+            if let Err(e) = change_mixed_port(&shared, port) {
+                shared.emit(Event::Toast {
+                    message: format!("修改混合端口失败：{e}"),
+                    kind: NoticeKind::Error,
+                });
             }
+            shared.emit(Event::PortSettled);
         });
+        if tx.send(task).is_ok() {
+            self.pending_ports.push_back(port);
+        }
     }
 
     pub fn set_allow_lan(&mut self, on: bool) {
@@ -1097,23 +1179,17 @@ impl Core {
 
     pub fn set_tun(&mut self, on: bool) {
         self.status.tun = on;
-        self.enqueue_config(move |shared| {
-            match set_tun_enabled(&shared, on) {
-                Ok(()) => {
-                    if let Ok(value) = shared.api.get("/configs") {
-                        let cfg = parse_configs(&value);
-                        let actual = cfg.tun;
-                        shared.emit(Event::Configs(cfg));
-                        shared.update_runtime(|rt| rt.tun = actual);
-                    }
-                }
-                Err(message) => {
-                    shared.emit(Event::Toast {
-                        message,
-                        kind: NoticeKind::Error,
-                    });
-                    refresh_configs_quiet(&shared);
-                }
+        self.enqueue_config(move |shared| match set_tun_enabled(&shared, on) {
+            Ok(()) => {
+                shared.update_runtime(|rt| rt.tun = on);
+                refresh_configs_quiet(&shared);
+            }
+            Err(message) => {
+                shared.emit(Event::Toast {
+                    message,
+                    kind: NoticeKind::Error,
+                });
+                refresh_configs_quiet(&shared);
             }
         });
     }
@@ -1298,7 +1374,8 @@ impl Core {
                 let _ = fs::remove_file(&tmp);
                 valid?;
                 let _ = fs::create_dir_all(&paths.profiles_dir);
-                crate::store::write_atomic(&paths.profile_file(id), &content)
+                shared
+                    .commit_file(Some(id), &content)
                     .map_err(|e| format!("保存配置文件失败：{e}"))?;
                 Ok(ProfileUpdate {
                     updated_secs: now_unix(),
@@ -1499,73 +1576,55 @@ impl Core {
         fs::read_to_string(self.paths.profile_file(id)).unwrap_or_default()
     }
 
-    pub fn save_profile_local(&mut self, id: u64, content: String) -> Result<(), String> {
+    pub fn save_profile_local(&mut self, id: u64, content: &str) -> Result<Arc<str>, String> {
         let Some(profile) = self.profiles.iter().find(|p| p.id == id) else {
             return Err("订阅不存在".into());
         };
         if !profile.url.trim().is_empty() {
             return Err("仅本地配置可直接编辑".into());
         }
-        profiles::validate_profile_yaml(&content)?;
+        profiles::validate_profile_yaml(content)?;
         let Some(shared) = self.shared.clone() else {
             return Err("内核未启动，无法校验配置文件".into());
         };
-        let fail_shared = shared.clone();
+        shared.ensure_running()?;
+        let snapshot = Arc::<str>::from(content);
+        let content = snapshot.clone();
         if !spawn_worker(move || {
             let result = (|| -> Result<u32, String> {
                 let _ = fs::create_dir_all(&shared.paths.core_home);
                 let pending = temp_config_path(&shared, &format!("pending-edit-{id}"));
-                if let Err(e) = fs::write(&pending, &content) {
+                if let Err(e) = fs::write(&pending, content.as_bytes()) {
                     let _ = fs::remove_file(&pending);
                     return Err(format!("写入临时文件失败：{e}"));
                 }
                 let valid = profiles::validate_profile(&shared.bin, &pending);
                 let _ = fs::remove_file(&pending);
                 valid?;
-                if shared.is_removed(id) {
-                    return Err("订阅已删除".into());
-                }
-                let file = shared.paths.profile_file(id);
-                if let Some(dir) = file.parent() {
-                    fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
-                }
-                crate::store::write_atomic(&file, &content)?;
-                if shared.is_removed(id) {
-                    let _ = fs::remove_file(&file);
-                    return Err("订阅已删除".into());
-                }
+                fs::create_dir_all(&shared.paths.profiles_dir)
+                    .map_err(|e| format!("创建配置目录失败：{e}"))?;
+                shared.commit_file(Some(id), &content)?;
                 Ok(profiles::count_proxies(&content))
             })();
-            match result {
-                Ok(nodes) => {
-                    match apply_profile_if_active(&shared, id, &content, None) {
-                        Some(Ok(())) => refresh_now(&shared),
-                        Some(Err(e)) => shared.emit(Event::Toast {
-                            message: format!("配置已保存，但应用失败：{e}"),
-                            kind: NoticeKind::Warning,
-                        }),
-                        None => {}
-                    }
-                    shared.emit(Event::LocalProfileSaved {
-                        id,
-                        nodes,
-                        result: Ok(()),
-                    });
+            if result.is_ok() {
+                match apply_profile_if_active(&shared, id, &content, None) {
+                    Some(Ok(())) => refresh_now(&shared),
+                    Some(Err(e)) => shared.emit(Event::Toast {
+                        message: format!("配置已保存，但应用失败：{e}"),
+                        kind: NoticeKind::Warning,
+                    }),
+                    None => {}
                 }
-                Err(e) => shared.emit(Event::LocalProfileSaved {
-                    id,
-                    nodes: 0,
-                    result: Err(e),
-                }),
             }
-        }) {
-            fail_shared.emit(Event::LocalProfileSaved {
+            shared.emit(Event::LocalProfileSaved(LocalSave {
                 id,
-                nodes: 0,
-                result: Err("系统资源不足，无法启动校验任务".into()),
-            });
+                snapshot: content,
+                result,
+            }));
+        }) {
+            return Err("系统资源不足，无法启动校验任务".into());
         }
-        Ok(())
+        Ok(snapshot)
     }
 
     pub fn override_text(&self, id: u64) -> String {
@@ -1714,10 +1773,15 @@ impl Core {
 
     fn stop_runtime(&mut self) {
         self.config_tx = None;
+        self.pending_ports.clear();
         self.schedule_tx = None;
         self.auto_retry.clear();
         if let Some(shared) = self.shared.take() {
-            shared.stop.store(true, Ordering::Relaxed);
+            // Drain any write that passed its stop check before the next startup reads files.
+            {
+                let _guard = self.file_lock.lock().unwrap_or_else(|e| e.into_inner());
+                shared.stop.store(true, Ordering::Release);
+            }
             let tun_active = self.status.tun || shared.runtime().tun;
             if tun_active && self.status.running {
                 let _ = set_tun_enabled(&shared, false);
@@ -1731,6 +1795,8 @@ impl Core {
                 let _ = child.wait();
             }
         }
+        self.status.running = false;
+        self.status.version.clear();
         self.rx = None;
         self.waker_set = false;
     }
@@ -2096,7 +2162,8 @@ fn spawn_ws_threads(shared: &Arc<Shared>) {
 fn spawn_poller(shared: Arc<Shared>) {
     spawn_worker(move || {
         while !shared.stop.load(Ordering::Relaxed) {
-            match fetch_initial(&shared.api) {
+            let guard = lock_config(&shared);
+            match fetch_initial(&shared) {
                 Ok(mut sync) => {
                     let rt = shared.runtime();
                     if rt.tun != sync.configs.tun {
@@ -2108,14 +2175,16 @@ fn spawn_poller(shared: Arc<Shared>) {
                                 kind: NoticeKind::Error,
                             });
                         }
-                        if let Ok(value) = shared.api.get("/configs") {
-                            sync.configs = parse_configs(&value);
+                        if let Ok(cfg) = get_configs(&shared) {
+                            sync.configs = cfg;
                         }
                     }
+                    shared.update_runtime(|rt| rt.mixed_port = sync.configs.mixed_port);
+                    shared.emit(Event::Configs(sync.configs));
                     shared.emit(Event::Online {
                         version: sync.version,
                     });
-                    shared.emit(Event::Configs(sync.configs));
+                    drop(guard);
                     shared.emit(Event::Proxies {
                         groups: sync.groups,
                         nodes: sync.nodes,
@@ -2124,6 +2193,7 @@ fn spawn_poller(shared: Arc<Shared>) {
                     return;
                 }
                 Err(_) => {
+                    drop(guard);
                     let active = shared.poll_active.load(Ordering::Relaxed);
                     let delay = if active {
                         Duration::from_millis(300)
@@ -2159,10 +2229,10 @@ struct InitialSync {
     nodes: u32,
 }
 
-fn fetch_initial(api: &Api) -> Result<InitialSync, String> {
-    let version = api.version()?;
-    let configs = parse_configs(&api.get("/configs")?);
-    let (groups, nodes) = parse_proxies(&api.get_proxies()?);
+fn fetch_initial(shared: &Shared) -> Result<InitialSync, String> {
+    let version = shared.api.version()?;
+    let configs = get_configs(shared)?;
+    let (groups, nodes) = parse_proxies(&shared.api.get_proxies()?);
     Ok(InitialSync {
         version,
         configs,
@@ -2187,12 +2257,55 @@ fn refresh_configs_quiet(shared: &Shared) -> bool {
     refresh_configs_with(shared, false)
 }
 
-fn refresh_configs_with(shared: &Shared, report: bool) -> bool {
-    match shared.api.get("/configs") {
-        Ok(value) => {
-            shared.emit(Event::Configs(parse_configs(&value)));
-            true
+fn change_mixed_port(shared: &Shared, port: u32) -> Result<(), String> {
+    let _guard = lock_config(shared);
+    shared.ensure_running()?;
+    let previous = shared.runtime().mixed_port;
+    if previous == port {
+        return Ok(());
+    }
+    // Concord can return 204 and echo a port even if it could not bind it.
+    if !(1..=65535).contains(&port) || !port_available(port as u16) {
+        return Err(format!("端口 {port} 已占用或不可用"));
+    }
+    let patch = |port| {
+        shared
+            .api
+            .patch_configs(&serde_json::json!({ "mixed-port": port }).to_string())
+    };
+    patch(port)?;
+    match get_configs(shared) {
+        Ok(cfg) if cfg.mixed_port == port => {
+            shared.update_runtime(|rt| rt.mixed_port = port);
+            shared.emit(Event::Configs(cfg));
+            Ok(())
         }
+        result => {
+            shared.ensure_running()?;
+            let reason = result
+                .err()
+                .unwrap_or_else(|| format!("端口 {port} 未生效"));
+            if let Err(e) = patch(previous).and_then(|_| read_configs_locked(shared)) {
+                shared.emit(Event::PortUnconfirmed);
+                return Err(format!("{reason}，恢复端口 {previous} 失败：{e}"));
+            }
+            Err(reason)
+        }
+    }
+}
+
+// Publish readbacks in the same order as port changes and profile reloads.
+fn read_configs_locked(shared: &Shared) -> Result<(), String> {
+    let cfg = get_configs(shared)?;
+    shared.update_runtime(|rt| rt.mixed_port = cfg.mixed_port);
+    shared.emit(Event::Configs(cfg));
+    Ok(())
+}
+
+fn refresh_configs_with(shared: &Shared, report: bool) -> bool {
+    let _guard = lock_config(shared);
+    match read_configs_locked(shared) {
+        Ok(()) => true,
         Err(e) => {
             if report {
                 shared.emit(Event::Toast {
@@ -2250,20 +2363,50 @@ fn refresh_rules(shared: &Shared) {
     }
 }
 
-fn parse_configs(value: &Value) -> ConfigView {
-    ConfigView {
+fn get_configs(shared: &Shared) -> Result<ConfigView, String> {
+    shared.ensure_running()?;
+    let cfg = parse_configs(&shared.api.get("/configs")?)?;
+    #[cfg(windows)]
+    {
+        let pid = shared
+            .child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(Child::id);
+        if let Some(pid) = pid {
+            for _ in 0..10 {
+                shared.ensure_running()?;
+                if crate::winutil::port_owner_pid(cfg.mixed_port as u16) == Some(pid) {
+                    return Ok(cfg);
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            return Err(format!("Concord 未监听端口 {}", cfg.mixed_port));
+        }
+    }
+    Ok(cfg)
+}
+
+fn parse_configs(value: &Value) -> Result<ConfigView, String> {
+    let mixed_port = value
+        .get("mixed-port")
+        .and_then(Value::as_u64)
+        .filter(|p| (1..=65535).contains(p))
+        .ok_or_else(|| "内核未返回有效的混合端口".to_string())?;
+    Ok(ConfigView {
         mode: value
             .get("mode")
             .and_then(Value::as_str)
             .and_then(Mode::from_api)
             .unwrap_or(Mode::Rule),
-        mixed_port: value.get("mixed-port").and_then(Value::as_u64).unwrap_or(7890) as u32,
+        mixed_port: mixed_port as u32,
         allow_lan: value.get("allow-lan").and_then(Value::as_bool).unwrap_or(false),
         tun: value
             .pointer("/tun/enable")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-    }
+    })
 }
 
 fn parse_proxies(value: &Value) -> (Vec<ProxyGroup>, u32) {
@@ -2744,6 +2887,7 @@ fn apply_profile_yaml_locked(
     yaml: &str,
 ) -> Result<(), String> {
     let rt = shared.runtime();
+    shared.ensure_running()?;
     let config = build_profile_config(shared, id, yaml, &rt)?;
     let _ = fs::create_dir_all(&shared.paths.core_home);
     let pending = temp_config_path(shared, "pending");
@@ -2756,9 +2900,10 @@ fn apply_profile_yaml_locked(
         return Err(e);
     }
     let _ = fs::remove_file(&pending);
-    crate::store::write_atomic(&shared.paths.core_config(), &config)?;
+    shared.commit_file(None, &config)?;
     let path_text = shared.paths.core_config().to_string_lossy().replace('\\', "/");
     let body = serde_json::json!({ "path": path_text }).to_string();
+    shared.ensure_running()?;
     shared.api.put_configs(&body)?;
     if rt.tun && let Err(message) = set_tun_enabled(shared, true) {
         shared.emit(Event::Toast {
@@ -2775,7 +2920,7 @@ fn set_tun_enabled(shared: &Shared, enable: bool) -> Result<(), String> {
     for _ in 0..20 {
         thread::sleep(Duration::from_millis(25));
         if let Ok(value) = shared.api.get("/configs")
-            && parse_configs(&value).tun == enable
+            && value.pointer("/tun/enable").and_then(Value::as_bool) == Some(enable)
         {
             return Ok(());
         }
@@ -2794,19 +2939,20 @@ fn download_into_profile(
     apply_if_active: bool,
 ) -> Result<Downloaded, String> {
     let dl = profiles::download(url, &shared.paths.core_home)?;
+    shared.ensure_running()?;
     let _ = fs::create_dir_all(&shared.paths.profiles_dir);
     let pending = temp_config_path(shared, &format!("pending-{id}"));
     fs::write(&pending, &dl.body).map_err(|e| format!("写入临时文件失败：{e}"))?;
     let valid = profiles::validate_profile(&shared.bin, &pending);
     let _ = fs::remove_file(&pending);
     valid?;
-    let file = shared.paths.profile_file(id);
     let committed = {
         let urls = shared.lock_urls();
         if shared.is_removed(id) || urls.get(&id).is_none_or(|current| current != url) {
             false
         } else {
-            crate::store::write_atomic(&file, &dl.body)
+            shared
+                .commit_file(Some(id), &dl.body)
                 .map_err(|e| format!("保存订阅文件失败：{e}"))?;
             true
         }
@@ -2845,6 +2991,188 @@ fn download_into_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_rejects_late_profile_and_runtime_commits() {
+        let dir = temp_path_in(&std::env::temp_dir(), "rstar-restart");
+        fs::create_dir(&dir).unwrap();
+        let mut core = Core::new_for_test();
+        core.paths = profiles::Paths {
+            app_dir: dir.clone(),
+            core_home: dir.clone(),
+            profiles_dir: dir.join("profiles"),
+        };
+        fs::create_dir_all(&core.paths.profiles_dir).unwrap();
+        let old = core.new_shared(PathBuf::new(), channel().0, profiles::test_runtime(), None);
+        core.shared = Some(old.clone());
+        core.status.running = true;
+        core.status.version = "old".into();
+        core.stop_runtime();
+        assert!(!core.status.running);
+        assert!(core.status.version.is_empty());
+
+        let new = core.new_shared(PathBuf::new(), channel().0, profiles::test_runtime(), None);
+        new.commit_file(None, "new config").unwrap();
+        new.commit_file(Some(1), "new profile").unwrap();
+        assert!(old.commit_file(None, "stale").is_err());
+        assert!(old.commit_file(Some(1), "stale").is_err());
+        assert_eq!(
+            fs::read_to_string(core.paths.core_config()).unwrap(),
+            "new config"
+        );
+        assert_eq!(core.profile_text(1), "new profile");
+        new.mark_removed(1);
+        assert!(new.commit_file(Some(1), "removed").is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn port_changes_wait_for_readback_and_revert_rejected_edits() {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut runtime = profiles::test_runtime();
+        runtime.controller_port = listener.local_addr().unwrap().port();
+        let mut core = Core::new_for_test();
+        let (tx, rx) = channel();
+        let shared = core.new_shared(PathBuf::new(), tx, runtime, None);
+        core.shared = Some(shared.clone());
+        core.status.running = true;
+        core.rx = Some(rx);
+        let (tx, tasks) = channel();
+        core.config_tx = Some(tx);
+        let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+        let retry = u32::from(reservation.local_addr().unwrap().port());
+        let target = u32::from(free_port());
+        let occupied = u32::from(shared.api.port);
+        core.set_mixed_port(target);
+        core.set_mixed_port(occupied);
+        assert_eq!(core.status.mixed_port, 7890);
+        assert_eq!(core.requested_mixed_port(), occupied);
+
+        let server = thread::spawn(move || {
+            let actual = serde_json::json!({"mixed-port": target}).to_string();
+            for (method, status, body) in [
+                ("PATCH", "204 No Content", ""),
+                ("GET", "200 OK", actual.as_str()),
+                ("PATCH", "204 No Content", ""),
+                ("GET", "200 OK", "{}"),
+                ("PATCH", "204 No Content", ""),
+                ("GET", "200 OK", actual.as_str()),
+                ("PATCH", "204 No Content", ""),
+                ("GET", "200 OK", "{}"),
+                ("PATCH", "500 Internal Server Error", "failed"),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = BufReader::new(&socket);
+                let mut line = String::new();
+                request.read_line(&mut line).unwrap();
+                assert!(line.starts_with(&format!("{method} /configs ")));
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    assert!(request.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some(n) = line.strip_prefix("Content-Length: ") {
+                        length = n.trim().parse().unwrap();
+                    }
+                }
+                request.read_exact(&mut vec![0; length]).unwrap();
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        tasks.try_recv().unwrap()(shared.clone());
+        assert!(core.process().is_empty());
+        assert_eq!(core.status.mixed_port, target);
+        assert_eq!(core.requested_mixed_port(), occupied);
+        tasks.try_recv().unwrap()(shared.clone());
+        assert!(core.process()[0].message.contains("已占用"));
+        assert_eq!(core.requested_mixed_port(), target);
+
+        drop(reservation);
+        core.set_mixed_port(retry);
+        tasks.try_recv().unwrap()(shared.clone());
+        assert!(core.process()[0].message.contains("有效的混合端口"));
+        assert_eq!(core.status.mixed_port, target);
+        assert_eq!(core.requested_mixed_port(), target);
+        assert_eq!(shared.runtime().mixed_port, target);
+        assert!(core.status.running);
+
+        core.set_mixed_port(retry);
+        tasks.try_recv().unwrap()(shared.clone());
+        server.join().unwrap();
+        assert!(core.process()[0].message.contains("恢复端口"));
+        assert!(!core.status.running);
+        core.shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "starts the local Concord binary on temporary loopback ports"]
+    fn concord_confirms_listener_before_switching_ports() {
+        let bin = find_concord().unwrap();
+        let dir = temp_path_in(&std::env::temp_dir(), "rstar-port");
+        fs::create_dir(&dir).unwrap();
+        let mut runtime = profiles::test_runtime();
+        let controller = TcpListener::bind("127.0.0.1:0").unwrap();
+        runtime.controller_port = controller.local_addr().unwrap().port();
+        runtime.mixed_port = u32::from(free_port());
+        drop(controller);
+        runtime.secret = random_secret();
+        runtime.watchdog = false;
+        let config = profiles::build_core_config(profiles::DEFAULT_PROFILE_YAML, &runtime).unwrap();
+        fs::write(dir.join("config.yaml"), config).unwrap();
+        let child = Command::new(&bin)
+            .arg("run")
+            .arg("-d")
+            .arg(&dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut core = Core::new_for_test();
+        let shared = core.new_shared(bin, channel().0, runtime, Some(child));
+        core.shared = Some(shared.clone());
+        let result = (|| -> Result<(), String> {
+            let deadline = Instant::now() + Duration::from_secs(8);
+            loop {
+                match get_configs(&shared) {
+                    Ok(_) => break,
+                    Err(e) if Instant::now() >= deadline => return Err(e),
+                    Err(_) => thread::sleep(Duration::from_millis(100)),
+                }
+            }
+            let target = u32::from(free_port());
+            change_mixed_port(&shared, target)?;
+            assert_eq!(get_configs(&shared)?.mixed_port, target);
+            let busy = TcpListener::bind("127.0.0.1:0").unwrap();
+            let occupied = u32::from(busy.local_addr().unwrap().port());
+            assert!(change_mixed_port(&shared, occupied).is_err());
+            assert_eq!(get_configs(&shared)?.mixed_port, target);
+            Ok(())
+        })();
+        core.shutdown();
+        fs::remove_dir_all(dir).unwrap();
+        result.unwrap();
+    }
+
+    #[test]
+    fn missing_or_invalid_port_never_defaults_to_7890() {
+        for value in [
+            serde_json::json!({}),
+            serde_json::json!({"mixed-port":0}),
+            serde_json::json!({"mixed-port":65536}),
+        ] {
+            assert!(parse_configs(&value).is_err());
+        }
+    }
 
     #[test]
     fn maps_stderr_log_levels() {
