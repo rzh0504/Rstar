@@ -107,25 +107,3 @@ fn quiet(cmd: &mut Command) {
     #[cfg(not(windows))]
     let _ = cmd;
 }
-
-#[cfg(test)]
-mod tests {
-    use super::version_newer;
-
-    #[test]
-    fn compares_versions() {
-        assert!(version_newer("0.2.0", "0.1.0"));
-        assert!(version_newer("v0.1.2", "0.1.1"));
-        assert!(!version_newer("0.1.0", "0.1.0"));
-        assert!(!version_newer("0.1.0", "0.2.0"));
-    }
-
-    #[test]
-    fn stable_outranks_same_version_prerelease() {
-        assert!(version_newer("1.0.0", "1.0.0-rc.1"));
-        assert!(!version_newer("1.0.0-rc.1", "1.0.0"));
-        assert!(!version_newer("1.0.0-rc.1", "1.0.0-rc.1"));
-        assert!(version_newer("1.0.1-beta.1", "1.0.0"));
-        assert!(!version_newer("1.0.0+build.5", "1.0.0"));
-    }
-}

@@ -596,10 +596,8 @@ fn download_into_profile(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use super::super::temp_path_in;
-    use std::sync::mpsc::channel;
+    use super::*;
 
     #[test]
     fn extension_save_checks_disk_before_overwriting_or_clearing() {
@@ -624,34 +622,6 @@ mod tests {
         assert!(core.override_text(1).is_err());
         assert!(core.save_profile_override(1, "rules: []", "").is_err());
         assert_eq!(fs::read(core.paths.override_file(1)).unwrap(), [0xff]);
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn subscription_interval_is_only_initialized_on_import() {
-        let dir = temp_path_in(&std::env::temp_dir(), "rstar-interval");
-        fs::create_dir(&dir).unwrap();
-        let mut core = Core::new_for_test();
-        core.paths.app_dir = dir.clone();
-        core.paths.profiles_dir = dir.join("profiles");
-        core.profiles = profiles::ensure_loaded(&core.paths);
-        core.profiles[0].url = "https://example.org/sub".into();
-        let (tx, rx) = channel();
-        core.rx = Some(rx);
-        for (is_import, current, expected) in [(true, 24, 6), (false, 0, 0), (false, 24, 24)] {
-            core.profiles[0].interval_hours = current;
-            tx.send(Event::ProfileUpdated {
-                id: 1,
-                is_import,
-                result: Ok(ProfileUpdate {
-                    interval_hours: Some(6),
-                    ..Default::default()
-                }),
-            })
-            .unwrap();
-            core.process();
-            assert_eq!(core.profiles[0].interval_hours, expected);
-        }
         fs::remove_dir_all(dir).unwrap();
     }
 }

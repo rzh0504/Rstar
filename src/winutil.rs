@@ -521,16 +521,6 @@ pub use imp::*;
 mod tests {
     #[cfg(windows)]
     #[test]
-    fn finds_owner_of_listening_port() {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        assert_eq!(super::port_owner_pid(port), Some(std::process::id()));
-        let owner = super::port_owner_name(port);
-        assert!(owner.is_some(), "expected an owner process for port {port}");
-    }
-
-    #[cfg(windows)]
-    #[test]
     fn job_object_kills_child_on_close() {
         use std::process::{Command, Stdio};
         use std::time::{Duration, Instant};

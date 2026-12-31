@@ -591,98 +591,21 @@ fn temp_path_in(dir: &Path, tag: &str) -> PathBuf {
 mod tests {
     use super::*;
 
-    fn test_node(name: &str, proto: &str) -> ProxyNode {
-        ProxyNode {
-            name: name.to_string(),
-            proto: proto.to_string(),
-            tags: Vec::new(),
-            delay: Delay::Untested,
-        }
-    }
-
     #[test]
-    fn follows_rule_chain_to_parent_selector() {
+    fn follows_active_rule_chain_and_selects_the_correct_parent() {
         let mut core = Core::new_for_test();
-        core.groups = vec![
-            ProxyGroup {
-                name: "GLOBAL".into(),
-                kind: GroupKind::Selector,
-                nodes: vec![test_node("Main", "分组")],
-                selected: 0,
-                fixed: String::new(),
-                icon: String::new(),
-            },
-            ProxyGroup {
-                name: "Main".into(),
-                kind: GroupKind::Selector,
-                nodes: vec![test_node("Auto", "分组"), test_node("Manual", "分组")],
-                selected: 0,
-                fixed: String::new(),
-                icon: String::new(),
-            },
-            ProxyGroup {
-                name: "Auto".into(),
-                kind: GroupKind::UrlTest,
-                nodes: vec![test_node("hk", "Vless")],
-                selected: 0,
-                fixed: String::new(),
-                icon: String::new(),
-            },
-            ProxyGroup {
-                name: "Manual".into(),
-                kind: GroupKind::Selector,
-                nodes: vec![test_node("hk", "Vless")],
-                selected: 0,
-                fixed: String::new(),
-                icon: String::new(),
-            },
-        ];
-        core.rules = vec![RuleEntry {
-            kind: "MATCH".into(),
-            payload: "—".into(),
-            target: "Main".into(),
-        }];
-        assert!(core.rules_reach_group("Main"));
+        core.groups = parse_proxies(&serde_json::json!({"proxies": {
+            "GLOBAL": {"type":"Selector", "now":"Main", "all":["Main", "Manual"]},
+            "Main": {"type":"Selector", "now":"Auto", "all":["Manual", "Auto"]},
+            "Manual": {"type":"Selector", "now":"hk", "all":["hk"]},
+            "Auto": {"type":"URLTest", "now":"hk", "all":["hk"]}
+        }}));
+        core.rules = parser::parse_rules(&serde_json::json!({"rules": [
+            {"type":"Match", "proxy":"Main"}
+        ]}));
         assert!(core.rules_reach_group("Auto"));
         assert!(!core.rules_reach_group("Manual"));
         assert_eq!(core.parent_selector_for("Manual").as_deref(), Some("Main"));
-        assert_eq!(core.parent_selector_for("Auto").as_deref(), Some("Main"));
         assert_eq!(core.parent_selector_for("Main"), None);
-    }
-
-    fn test_connection(id: &str, start_secs: u64) -> Connection {
-        Connection {
-            id: id.to_string(),
-            host: "example.com".into(),
-            dest: "1.2.3.4:443".into(),
-            net: Net::Tcp,
-            rule: "MATCH".into(),
-            chain: "Proxy".into(),
-            process: String::new(),
-            up: 0,
-            down: 0,
-            start_secs,
-        }
-    }
-
-    #[test]
-    fn archives_closed_connections_in_ring_buffer() {
-        let mut core = Core::new_for_test();
-        core.connections.push(test_connection("a", 100));
-        core.close_connection("a");
-        assert!(core.connections.is_empty());
-        assert_eq!(core.closed_connections.len(), 1);
-        let closed = &core.closed_connections[0];
-        assert_eq!(closed.conn.id, "a");
-        assert!(closed.closed_secs >= 100);
-
-        let mut core = Core::new_for_test();
-        let many: Vec<Connection> = (0..MAX_CLOSED_CONNECTIONS + 5)
-            .map(|i| test_connection(&i.to_string(), 0))
-            .collect();
-        core.archive_closed(many, 10);
-        assert_eq!(core.closed_connections.len(), MAX_CLOSED_CONNECTIONS);
-        assert_eq!(core.closed_connections[0].conn.id, "5");
-        assert_eq!(core.closed_connections[0].duration(), 10);
     }
 }

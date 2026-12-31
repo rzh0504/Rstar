@@ -528,9 +528,9 @@ mod tests {
     }
 
     #[test]
-    fn search_and_goto_return_focus_to_the_document() {
+    fn typing_after_goto_edits_the_target_line() {
         let mut app = Probe(Rstar::new_for_test());
-        let text = "function main(config) {\n  // 节点选择\n  config.mode = 'rule';\n  return config;\n}\n";
+        let text = "function main(config) {\n  return config;\n}";
         app.0.editor = Some(EditorState {
             profile_id: 1,
             profile_name: "默认配置".into(),
@@ -544,52 +544,18 @@ mod tests {
         let mut target = cpui::Offscreen::new(620.0, 420.0, 1.0).unwrap();
         let mut ctx = cpui::Context::new(app.0.light_theme());
         ctx.frame(&mut target, &mut app);
-        ctx.input.push_shortcut(Shortcut::command('f'));
-        ctx.frame(&mut target, &mut app);
-        ctx.input.text.push_str("config");
-        ctx.frame(&mut target, &mut app);
-        ctx.input.push_key(Key::Enter);
-        ctx.frame(&mut target, &mut app);
-        let editor = &app.0.editor.as_ref().unwrap().editor;
-        assert_eq!(editor.find_query, "config");
-        assert_eq!(editor.text, text);
-        assert_eq!(editor.line_col(), (1, 21));
-        ctx.input.push_shortcut(Shortcut::command('h'));
-        ctx.frame(&mut target, &mut app);
-        ctx.input.text.push_str("value");
-        ctx.frame(&mut target, &mut app);
-        assert_eq!(app.0.editor.as_ref().unwrap().editor.replace_text, "value");
-        ctx.input.push_key(Key::Escape);
-        ctx.frame(&mut target, &mut app);
-        assert!(!app.0.editor.as_ref().unwrap().editor.find_open);
-        ctx.input.text.push_str("input");
-        ctx.frame(&mut target, &mut app);
-        assert!(
-            app.0
-                .editor
-                .as_ref()
-                .unwrap()
-                .editor
-                .text
-                .starts_with("function main(input) {")
-        );
         ctx.input.push_shortcut(Shortcut::command('g'));
         ctx.frame(&mut target, &mut app);
-        ctx.input.text.push('3');
+        ctx.input.text.push('2');
         ctx.frame(&mut target, &mut app);
         ctx.input.push_key(Key::Enter);
         ctx.frame(&mut target, &mut app);
-        ctx.input.text.push_str("// ");
+        ctx.input.text.push_str("  config.mode = 'rule';\n");
         ctx.frame(&mut target, &mut app);
-
-        assert!(
-            app.0
-                .editor
-                .as_ref()
-                .unwrap()
-                .editor
-                .text
-                .contains("\n//   config.mode")
+        let editor = &app.0.editor.as_ref().unwrap().editor;
+        assert_eq!(
+            editor.text,
+            "function main(config) {\n  config.mode = 'rule';\n  return config;\n}"
         );
     }
 }

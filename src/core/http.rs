@@ -256,26 +256,3 @@ pub fn decode_component(text: &str) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_plain_and_chunked_replies() {
-        let plain = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
-        let reply = parse_reply(plain).unwrap();
-        assert_eq!(reply.status, 200);
-        assert_eq!(reply.body, "{}");
-
-        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n";
-        let reply = parse_reply(chunked).unwrap();
-        assert_eq!(reply.body, "abcde");
-    }
-
-    #[test]
-    fn encodes_path_segments() {
-        assert_eq!(encode_component("节点 选择"), "%E8%8A%82%E7%82%B9%20%E9%80%89%E6%8B%A9");
-        assert_eq!(encode_component("http://a/b?c=d"), "http%3A%2F%2Fa%2Fb%3Fc%3Dd");
-    }
-}

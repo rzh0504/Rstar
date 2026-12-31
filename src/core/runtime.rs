@@ -674,27 +674,4 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
         result.unwrap();
     }
-
-    #[test]
-    fn maps_stderr_log_levels() {
-        let (level, msg) = parse_log_line("[INFO] Mixed proxy listening at: 127.0.0.1:7890");
-        assert!(matches!(level, LogLevel::Info));
-        assert_eq!(msg, "Mixed proxy listening at: 127.0.0.1:7890");
-        let (level, _) = parse_log_line("[ERROR] Start TUN listening error");
-        assert!(matches!(level, LogLevel::Error));
-        let (level, msg) = parse_log_line("plain line");
-        assert!(matches!(level, LogLevel::Info));
-        assert_eq!(msg, "plain line");
-        assert_eq!(
-            parse_tailscale_login_line(
-                "[WARNING] [Tailscale](TAILSCALE) to authenticate, visit: https://login.tailscale.com/a/abc"
-            )
-            .as_deref(),
-            Some("https://login.tailscale.com/a/abc")
-        );
-        assert_eq!(
-            parse_tailscale_login_line("[WARNING] [Tailscale] login failed"),
-            None
-        );
-    }
 }

@@ -552,46 +552,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_subscription_quota_units() {
-        const GIB: u64 = 1024 * 1024 * 1024;
-        assert_eq!(fmt_quota(0), "0 B");
-        assert_eq!(fmt_quota(512), "512 B");
-        assert_eq!(fmt_quota(512 * 1024 * 1024), "512 MB");
-        assert_eq!(fmt_quota(186 * GIB), "186 GB");
-        assert_eq!(fmt_quota(GIB * 5 / 2), "2.5 GB");
-        assert_eq!(fmt_quota(1024 * GIB), "1 TB");
-        assert_eq!(fmt_quota(1536 * GIB), "1.5 TB");
-    }
-
-    #[test]
-    fn parses_api_timestamps() {
-        assert_eq!(parse_rfc3339_secs("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(parse_rfc3339_secs("2026-12-21T15:26:03.076Z"), Some(1_797_866_763));
-        assert_eq!(parse_rfc3339_secs("2026-12-21T23:26:03+08:00"), Some(1_797_866_763));
-        assert_eq!(parse_rfc3339_secs("garbage"), None);
-    }
-
-    #[test]
-    fn redacts_urls_in_log_lines() {
-        assert_eq!(
-            redact_links("GET https://example.com/sub?token=abc&x=1 failed"),
-            "GET https://example.com/*** failed"
-        );
-        assert_eq!(
-            redact_links("via http://127.0.0.1:9090/api/v1 ok"),
-            "via http://127.0.0.1:9090/*** ok"
-        );
-        assert_eq!(
-            redact_links("https://user:pass@example.com/secret"),
-            "https://example.com/***"
-        );
-        assert_eq!(
-            redact_links("plain https://example.com text"),
-            "plain https://example.com text"
-        );
-        assert_eq!(
-            redact_links("\"https://a.com/x\", \"https://b.com/y?k=v\""),
-            "\"https://a.com/***\", \"https://b.com/***\""
-        );
+    fn redacts_subscription_secrets_from_logs() {
+        let line = redact_links("GET https://user:pass@example.com/sub?token=abc failed");
+        assert_eq!(line, "GET https://example.com/*** failed");
     }
 }

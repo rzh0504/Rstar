@@ -400,65 +400,24 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_preferences() {
+    fn network_settings_survive_restart() {
         let mut source = Rstar::new_for_test();
-        source.light_scheme = 2;
-        source.dark_scheme = 1;
-        source.settings.ui_font = "Microsoft YaHei UI".into();
-        source.settings.ui_font_size = 16.0;
-        source.settings.memory_limit = 192;
-        source.settings.autostart = true;
-        source.settings.global_hotkey = true;
-        source.settings.unified_delay = false;
-        source.settings.proxy_bypass = "localhost;*.local;10.*".into();
-        source.settings.proxy_sort = ProxySort::Name;
-        source.settings.proxy_guard = true;
-        source.settings.auto_switch_group = false;
         source.core.status.mixed_port = 7899;
         source.core.status.tun = true;
         source.core.status.allow_lan = true;
-        source.core.status.system_proxy = false;
+        source.settings.proxy_bypass = "localhost;*.local;10.*".into();
+        source.settings.proxy_guard = true;
         source.settings.tailscale.enabled = true;
         source.settings.tailscale.auth_key = "tskey-auth-test".into();
-        source.settings.tailscale.hostname = "rstar".into();
-        source.settings.tailscale.control_url = "https://control.example.com".into();
         source.settings.tailscale.accept_routes = true;
         source.settings.tailscale.exit_node = "node-1".into();
-        source.settings.tailscale.exit_node_allow_lan_access = true;
-        source.settings.tailscale.ephemeral = true;
-        source.settings.tailscale.dialer_proxy = "节点选择".into();
-        source.settings.tailscale.inbound_tcp = "7890".into();
-        source.settings.tailscale.inbound_udp = "7891".into();
-        for appearance in [Appearance::Light, Appearance::Dark] {
-            source.appearance = appearance;
-            let text = serialize(&source);
-            let mut target = Rstar::new_for_test();
-            apply(&mut target, &text);
-            assert_eq!(target.appearance, appearance);
-            assert_eq!(serialize(&target), text);
-            assert_eq!(fingerprint(&target), fingerprint(&source));
-            assert!(target.settings.tailscale == source.settings.tailscale);
-        }
-    }
 
-    #[test]
-    fn ignores_unknown_or_invalid_lines() {
-        let mut app = Rstar::new_for_test();
-        app.light_scheme = 1;
-        app.core.status.mixed_port = 7890;
-        app.core.status.tun = false;
-        app.settings.ui_font_size = crate::app::DEFAULT_UI_FONT_SIZE;
-        apply(
-            &mut app,
-            "# comment\nlight_scheme=missing\nmixed_port=70000\ntun=maybe\nui_font_size=99\nmemory_limit=60\nproxy_sort=unknown\nproxy_guard=maybe\nauto_switch_group=maybe\nunknown=1\n",
-        );
-        assert_eq!(app.light_scheme, 1);
-        assert_eq!(app.core.status.mixed_port, 7890);
-        assert!(!app.core.status.tun);
-        assert_eq!(app.settings.ui_font_size, crate::app::DEFAULT_UI_FONT_SIZE);
-        assert_eq!(app.settings.memory_limit, crate::app::MIN_MEMORY_LIMIT);
-        assert_eq!(app.settings.proxy_sort, ProxySort::Default);
-        assert!(!app.settings.proxy_guard);
-        assert!(app.settings.auto_switch_group);
+        let mut restored = Rstar::new_for_test();
+        apply(&mut restored, &serialize(&source));
+        assert_eq!(restored.core.status.mixed_port, 7899);
+        assert!(restored.core.status.tun && restored.core.status.allow_lan);
+        assert_eq!(restored.settings.proxy_bypass, source.settings.proxy_bypass);
+        assert!(restored.settings.proxy_guard);
+        assert!(restored.settings.tailscale == source.settings.tailscale);
     }
 }

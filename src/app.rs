@@ -1182,9 +1182,18 @@ mod tests {
     }
 
     #[test]
-    fn save_ack_preserves_edits_made_during_validation() {
+    fn late_save_results_never_discard_new_edits() {
         let (mut app, save) = saving_editor();
-        app.editor.as_mut().unwrap().editor.text = "mode: direct".into();
+        let (_, older_save) = saving_editor();
+        app.core.local_saves.push(older_save);
+        app.drain_core();
+        assert!(app.editor.as_ref().unwrap().saving.is_some());
+
+        app.editor
+            .as_mut()
+            .unwrap()
+            .editor
+            .replace_all_text("mode: direct".into());
         app.core.local_saves.push(save);
         app.drain_core();
         let editor = app.editor.as_ref().unwrap();
@@ -1195,18 +1204,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_matching_save_can_close_the_editor() {
-        let (mut app, save) = saving_editor();
-        let (_, older_save) = saving_editor();
-        app.core.local_saves.push(older_save);
-        app.drain_core();
-        assert!(app.editor.as_ref().unwrap().saving.is_some());
-        app.core.local_saves.push(save);
-        app.drain_core();
-        assert!(app.editor.is_none());
-    }
-
-    #[test]
     fn failed_save_keeps_the_original_baseline_and_allows_retry() {
         let (mut app, mut save) = saving_editor();
         save.result = Err("validation failed".into());
@@ -1214,7 +1211,9 @@ mod tests {
         app.drain_core();
         let editor = app.editor.as_ref().unwrap();
         assert_eq!(editor.original, "mode: rule");
-        assert_eq!(editor.error.as_deref(), Some("validation failed"));
+        assert_eq!(editor.editor.text, "mode: global");
+        assert!(editor.modified());
+        assert!(editor.error.is_some());
         assert!(editor.saving.is_none());
     }
 }

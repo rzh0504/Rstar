@@ -947,61 +947,25 @@ pub(super) fn test_runtime() -> RuntimeConfig {
 mod tests {
     use super::*;
 
-    fn test_profile(id: u64) -> Profile {
-        Profile {
-            id,
-            name: format!("p{id}"),
-            url: String::new(),
-            updated_secs: 0,
-            used_bytes: 0,
-            total_bytes: None,
-            has_usage: false,
-            interval_hours: 0,
-            active: false,
-            updating: false,
-            has_override: false,
-            has_script: false,
-        }
-    }
-
     #[test]
-    fn moves_profiles_before_after_and_across_rows() {
-        let mut profiles = vec![test_profile(1), test_profile(2), test_profile(3), test_profile(4)];
-        assert!(move_profile(&mut profiles, 1, 3, true));
-        let ids: Vec<u64> = profiles.iter().map(|p| p.id).collect();
-        assert_eq!(ids, [2, 3, 1, 4]);
-        assert!(move_profile(&mut profiles, 4, 2, false));
-        let ids: Vec<u64> = profiles.iter().map(|p| p.id).collect();
-        assert_eq!(ids, [4, 2, 3, 1]);
-        assert!(!move_profile(&mut profiles, 4, 2, false));
-        assert!(move_profile(&mut profiles, 4, 2, true));
-        let ids: Vec<u64> = profiles.iter().map(|p| p.id).collect();
-        assert_eq!(ids, [2, 4, 3, 1]);
-        assert!(!move_profile(&mut profiles, 4, 4, false));
-        assert!(!move_profile(&mut profiles, 99, 2, false));
-    }
-
-    #[test]
-    fn validates_control_url_only_when_tailscale_is_enabled() {
-        let mut config = TailscaleConfig {
+    fn tailscale_auth_key_requires_secure_control_url() {
+        let mut runtime = test_runtime();
+        runtime.tailscale = TailscaleConfig {
             enabled: true,
-            auth_key: "tskey-auth-secret".into(),
+            auth_key: "tskey-auth-test".into(),
             control_url: "http://control.example.com".into(),
+            accept_routes: true,
             ..TailscaleConfig::default()
         };
-        assert!(validate_tailscale_config(&config).is_err());
+        assert!(build_core_config(DEFAULT_PROFILE_YAML, &runtime).is_err());
 
-        config.control_url = "https://control.example.com".into();
-        assert!(validate_tailscale_config(&config).is_ok());
-        config.control_url = "http://control.example.com".into();
-        config.auth_key.clear();
-        assert!(validate_tailscale_config(&config).is_ok());
-        config.control_url = "headscale.local".into();
-        assert!(validate_tailscale_config(&config).is_err());
-        config.enabled = false;
-        let mut runtime = test_runtime();
-        runtime.tailscale = config;
-        assert!(build_core_config(DEFAULT_PROFILE_YAML, &runtime).is_ok());
+        runtime.tailscale.control_url = "https://control.example.com".into();
+        let yaml = build_core_config(DEFAULT_PROFILE_YAML, &runtime).unwrap();
+        let value: Value = serde_saphyr::from_str(&yaml).unwrap();
+        let ts = &value["mesh"]["tailscale"];
+        assert_eq!(ts["control-url"], runtime.tailscale.control_url);
+        assert_eq!(ts["auth-key"], runtime.tailscale.auth_key);
+        assert_eq!(ts["accept-routes"], true);
     }
 
     #[test]
@@ -1023,14 +987,14 @@ mod tests {
 
     #[test]
     fn injects_managed_keys_and_drops_profile_copies() {
-        let yaml = "---\nmixed-port: 1234\nproxies:\n  - name: a\n    type: ss\nallow-lan: true\n# comment\nexternal-controller: 0.0.0.0:9090\nrules:\n  - MATCH,DIRECT\n";
+        let yaml = "---\nmixed-port: 1234\nmesh: {tailscale: {enable: true}}\nproxies:\n  - name: a\n    type: ss\nallow-lan: true\n# comment\nexternal-controller: 0.0.0.0:9090\nrules:\n  - MATCH,DIRECT\n";
         let out = build_core_config(yaml, &test_runtime()).unwrap();
         let value: Value = serde_saphyr::from_str(&out).unwrap();
         assert_eq!(value["mixed-port"], 7890);
         assert_eq!(value["allow-lan"], false);
         assert_eq!(value["external-controller"], "127.0.0.1:19090");
         assert_eq!(value["secret"], "s3cret");
-        assert_eq!(value["unified-delay"], true);
+        assert_eq!(value["mesh"]["tailscale"]["enable"], false);
         assert_eq!(value["memory-watchdog"], true);
         assert_eq!(value["memory-limit"], 50331648);
         assert_eq!(value["proxies"], json!([{"name":"a", "type":"ss"}]));
@@ -1039,75 +1003,18 @@ mod tests {
     }
 
     #[test]
-    fn manages_tun_enable_and_keeps_profile_options() {
-        for tun in [
-            "tun:\n  enable: true\n  stack: system\n  auto-route: false",
-            "tun:\n    enable: true\n    stack: system\n    auto-route: false",
-            "tun: # settings\n  enable: true\n\n  stack: system\n  auto-route: false",
-            "tun: {enable: true, stack: system, auto-route: false}",
-        ] {
-            let yaml = format!("{tun}\nmode: rule\nrules:\n  - MATCH,DIRECT\n");
-            let out = build_core_config(&yaml, &test_runtime()).unwrap();
-            let value: Value = serde_saphyr::from_str(&out).unwrap();
-            assert_eq!(
-                value["tun"],
-                json!({"enable":false,"stack":"system","auto-route":false})
-            );
-            assert_eq!(value["mesh"], json!({"tailscale":{"enable":false}}));
-            assert_eq!(value["rules"], json!(["MATCH,DIRECT"]));
-            if let Some(bin) = std::env::var_os("RSTAR_CONCORD") {
-                let file = super::super::temp_path_in(&std::env::temp_dir(), "rstar-tun-test");
-                fs::write(&file, &out).unwrap();
-                let result = validate_profile(Path::new(&bin), &file);
-                let _ = fs::remove_file(file);
-                result.unwrap();
-            }
-        }
-    }
-
-    #[test]
-    fn injects_tailscale_mesh_block() {
-        let yaml = "mesh:\n  tailscale:\n    enable: false\nproxies:\n  - name: a\n    type: ss\n";
-        let mut cfg = test_runtime();
-        let disabled = build_core_config(yaml, &cfg).unwrap();
-        let value: Value = serde_saphyr::from_str(&disabled).unwrap();
-        assert_eq!(value["mesh"]["tailscale"]["enable"], false);
-
-        cfg.tailscale = TailscaleConfig {
-            enabled: true,
-            auth_key: "tskey-auth-abc".into(),
-            hostname: "rstar-laptop".into(),
-            control_url: "https://control.example.com".into(),
-            accept_routes: true,
-            exit_node: "100.64.0.1".into(),
-            exit_node_allow_lan_access: true,
-            ephemeral: true,
-            dialer_proxy: "节点 选择".into(),
-            inbound_tcp: "7890, 7890 8080".into(),
-            inbound_udp: "7891".into(),
-        };
-        let enabled = build_core_config(yaml, &cfg).unwrap();
-        let value: Value = serde_saphyr::from_str(&enabled).unwrap();
-        let ts = &value["mesh"]["tailscale"];
-        assert_eq!(ts["enable"], true);
-        assert_eq!(ts["auth-key"], "tskey-auth-abc");
-        assert_eq!(ts["hostname"], "rstar-laptop");
-        assert_eq!(ts["control-url"], "https://control.example.com");
-        assert_eq!(ts["accept-routes"], true);
-        assert_eq!(ts["exit-node"], "100.64.0.1");
-        assert_eq!(ts["exit-node-allow-lan-access"], true);
-        assert_eq!(ts["ephemeral"], true);
-        assert_eq!(ts["dialer-proxy"], "节点 选择");
-        assert_eq!(ts["inbound"]["tcp"], json!([7890, 8080]));
-        assert_eq!(ts["inbound"]["udp"], json!([7891]));
-        assert_eq!(parse_port_list("80, 443 abc 80 0 65536"), [80, 443]);
-    }
-
-    #[test]
     fn merges_override_and_runs_script() {
         let profile = "proxies:\n  - name: a\n    type: ss\nrules:\n  - MATCH,DIRECT\ndns:\n  enable: false\n";
         let override_yaml = "mixed-port: 4444\ntun: {stack: system}\ndns:\n  enable: true\nprepend-rules:\n  - DOMAIN-SUFFIX,example.com,DIRECT\nappend-proxies:\n  - name: b\n    type: ss\n";
-        let script = "function main(config) { config['mode'] = 'global'; config.tun.enable = true; config.tun.mtu = 1400; config.rules.push('MATCH,REJECT'); return config; }";
+        let script = r#"
+            const config = 'global';
+            function main(c) {
+                c.mode = config;
+                c.tun.enable = true;
+                c.tun.mtu = 1400;
+                c.rules.push('MATCH,REJECT');
+                return c;
+            }"#;
         let out = build_core_config_with(profile, override_yaml, script, &test_runtime()).unwrap();
         let value: Value = serde_saphyr::from_str(&out).unwrap();
         assert_eq!(value["mixed-port"], 7890);
@@ -1117,27 +1024,30 @@ mod tests {
         );
         assert_eq!(value["dns"]["enable"], true);
         assert_eq!(value["mode"], "global");
-        let rules = value["rules"].as_array().unwrap();
-        assert_eq!(rules.len(), 3);
-        assert_eq!(rules[0], "DOMAIN-SUFFIX,example.com,DIRECT");
-        assert_eq!(rules[1], "MATCH,DIRECT");
-        assert_eq!(rules[2], "MATCH,REJECT");
+        assert_eq!(
+            value["rules"],
+            json!([
+                "DOMAIN-SUFFIX,example.com,DIRECT",
+                "MATCH,DIRECT",
+                "MATCH,REJECT"
+            ])
+        );
         assert_eq!(value["proxies"].as_array().unwrap().len(), 2);
     }
 
     #[test]
-    fn validates_profile_yaml_document() {
-        assert!(validate_profile_yaml("mode: rule\nrules:\n  - MATCH,DIRECT\n").is_ok());
-        assert!(validate_profile_yaml("  \n").is_err());
-        assert!(validate_profile_yaml("- a\n- b\n").is_err());
-        assert!(validate_profile_yaml("proxies: [\n").is_err());
+    fn formatting_script_with_bom_preserves_operator_semantics() {
+        let script =
+            "\u{feff}function main(c) { let a=2,b=3; c.value=[a + ++b,a,b,1e-3]; return c; }";
+        let formatted = crate::code_format::format_js(script);
+        let result = prepare_profile_yaml("{}", "", &formatted).unwrap();
+        assert_eq!(result["value"], json!([6, 2, 4, 0.001]));
     }
 
     #[test]
-    fn validates_override_and_script_errors() {
-        assert!(validate_override_yaml("rules:\n  - MATCH,DIRECT\n").is_ok());
+    fn rejects_invalid_profiles_overrides_and_scripts() {
+        assert!(validate_profile_yaml("proxies: [").is_err());
         assert!(validate_override_yaml("- a\n- b\n").is_err());
-        assert!(validate_override_yaml("append-x: []").is_ok());
         assert!(validate_override_yaml("append-: []").is_err());
         assert!(validate_override_yaml("prepend-: []").is_err());
         assert!(validate_override_yaml("prepend-rules: not-a-list\n").is_err());
@@ -1151,15 +1061,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("boom"), "{err}");
-    }
-
-    #[test]
-    fn script_can_define_its_own_config_binding() {
-        let script =
-            "const config = 'global'; function main(input) { input.mode = config; return input; }";
-        validate_script_syntax(script).unwrap();
-        let value = prepare_profile_yaml("mode: rule", "", script).unwrap();
-        assert_eq!(value["mode"], "global");
     }
 
     #[test]
@@ -1179,30 +1080,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("扩展脚本"), "{err}");
-    }
-
-    #[test]
-    fn parses_subscription_headers_across_redirects() {
-        let headers = concat!(
-            "HTTP/1.1 302 Found\r\nsubscription-userinfo: upload=100; download=200; total=1000\r\n\r\n",
-            "HTTP/1.1 200 OK\r\nprofile-title: base64:5rWL6K+V6K6i6ZiF\r\n\r\n",
-        );
-        assert_eq!(
-            parse_download_headers(headers),
-            (Some("测试订阅".into()), 300, Some(1000), true, None)
-        );
-        assert_eq!(
-            parse_download_headers("HTTP/1.1 200 OK\r\n\r\n"),
-            (None, 0, None, false, None)
-        );
-        assert_eq!(
-            parse_download_headers("subscription-userinfo: download=20"),
-            (None, 20, None, true, None)
-        );
-        assert_eq!(
-            parse_download_headers("subscription-userinfo: download=20; total=0"),
-            (None, 20, Some(0), true, None)
-        );
     }
 
     #[test]

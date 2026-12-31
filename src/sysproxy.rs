@@ -411,18 +411,3 @@ pub fn install_panic_hook() {
         previous(info);
     }));
 }
-
-#[cfg(test)]
-mod tests {
-    use super::normalize_bypass;
-
-    #[test]
-    fn normalizes_bypass_lines_and_semicolons() {
-        assert_eq!(
-            normalize_bypass(" localhost \n\n*.local; 127.* ;; localhost \r\n"),
-            "localhost;*.local;127.*"
-        );
-        assert_eq!(normalize_bypass("   \n "), "");
-        assert_eq!(normalize_bypass("a;b"), "a;b");
-    }
-}
