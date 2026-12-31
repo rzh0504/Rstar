@@ -822,6 +822,10 @@ impl Core {
                     }),
                 },
                 Event::LocalProfileSaved { id, nodes, result } => {
+                    if !self.profiles.iter().any(|p| p.id == id) {
+                        let _ = fs::remove_file(self.paths.profile_file(id));
+                        continue;
+                    }
                     if result.is_ok()
                         && let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id)
                     {
@@ -1518,11 +1522,18 @@ impl Core {
                 let valid = profiles::validate_profile(&shared.bin, &pending);
                 let _ = fs::remove_file(&pending);
                 valid?;
+                if shared.is_removed(id) {
+                    return Err("订阅已删除".into());
+                }
                 let file = shared.paths.profile_file(id);
                 if let Some(dir) = file.parent() {
                     fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
                 }
                 crate::store::write_atomic(&file, &content)?;
+                if shared.is_removed(id) {
+                    let _ = fs::remove_file(&file);
+                    return Err("订阅已删除".into());
+                }
                 Ok(profiles::count_proxies(&content))
             })();
             match result {
@@ -1643,12 +1654,12 @@ impl Core {
         };
         let was_active = self.profiles[pos].active;
         self.profiles.remove(pos);
-        let _ = fs::remove_file(self.paths.profile_file(id));
-        let _ = fs::remove_file(self.paths.override_file(id));
-        let _ = fs::remove_file(self.paths.script_file(id));
         if let Some(shared) = &self.shared {
             shared.mark_removed(id);
         }
+        let _ = fs::remove_file(self.paths.profile_file(id));
+        let _ = fs::remove_file(self.paths.override_file(id));
+        let _ = fs::remove_file(self.paths.script_file(id));
         let next_active = if was_active {
             self.profiles.first().map(|p| p.id)
         } else {
