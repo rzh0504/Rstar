@@ -771,60 +771,31 @@ mod tests {
     }
 
     #[test]
-    fn load_balance_delay_averages_measured_members() {
-        let groups = vec![group(
-            "香港节点",
-            GroupKind::LoadBalance,
-            vec![
-                node("a", Delay::Ms(100)),
-                node("b", Delay::Ms(201)),
-                node("c", Delay::Timeout),
-                node("d", Delay::Untested),
-            ],
-        )];
-        let testing = HashSet::new();
-        assert_eq!(
-            group_delay(&groups, "香港节点", &testing, 0),
-            Some((Delay::Ms(151), false))
-        );
-
-        let all_timeout = vec![group(
-            "日本节点",
-            GroupKind::LoadBalance,
-            vec![node("e", Delay::Timeout), node("f", Delay::Timeout)],
-        )];
-        assert_eq!(
-            group_delay(&all_timeout, "日本节点", &testing, 0),
-            Some((Delay::Timeout, false))
-        );
-    }
-
-    #[test]
-    fn group_tile_resolves_selector_to_load_balance_average() {
+    fn selector_reflects_load_balance_delay_and_testing_state() {
+        let mut member = node("香港节点", Delay::Untested);
+        member.proto = "分组".into();
         let groups = vec![
-            group(
-                "节点选择",
-                GroupKind::Selector,
-                vec![
-                    ProxyNode {
-                        name: "香港节点".into(),
-                        proto: "分组".into(),
-                        tags: Vec::new(),
-                        delay: Delay::Untested,
-                    },
-                    node("DIRECT", Delay::Ms(20)),
-                ],
-            ),
+            group("节点选择", GroupKind::Selector, vec![member]),
             group(
                 "香港节点",
                 GroupKind::LoadBalance,
-                vec![node("a", Delay::Ms(80)), node("b", Delay::Ms(120))],
+                vec![
+                    node("a", Delay::Ms(100)),
+                    node("b", Delay::Ms(201)),
+                    node("c", Delay::Timeout),
+                    node("d", Delay::Untested),
+                ],
             ),
+            group("日本节点", GroupKind::LoadBalance, vec![node("e", Delay::Timeout)]),
         ];
         let testing = HashSet::from(["b".to_string()]);
         assert_eq!(
-            resolved_delay(&groups, &groups[0].nodes[0], &testing, 0),
-            (Delay::Ms(100), true)
+            group_delay(&groups, "节点选择", &testing, 0),
+            Some((Delay::Ms(151), true))
+        );
+        assert_eq!(
+            group_delay(&groups, "日本节点", &testing, 0),
+            Some((Delay::Timeout, false))
         );
     }
 }

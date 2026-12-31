@@ -3269,6 +3269,7 @@ mod tests {
                 "DIRECT":{"name":"DIRECT","type":"Direct","history":[]},
                 "hk":{"name":"hk","type":"Vless","udp":true,"xudp":true,"history":[{"time":"t","delay":42}]},
                 "dead":{"name":"dead","type":"Shadowsocks","history":[{"time":"t","delay":0}]},
+                "Auto":{"name":"Auto","type":"URLTest","now":"hk","fixed":"hk","all":["hk"]},
                 "GLOBAL":{"name":"GLOBAL","type":"Selector","now":"hk","hidden":true,"all":["DIRECT","hk"]},
                 "Proxy":{"name":"Proxy","type":"Selector","now":"hk","icon":"https://example.com/icon.png","all":["hk","dead","DIRECT"]}
             }}"#,
@@ -3276,7 +3277,10 @@ mod tests {
         .unwrap();
         let (groups, nodes) = parse_proxies(&value);
         assert_eq!(nodes, 2);
-        assert_eq!(groups.len(), 2);
+        assert_eq!(groups.len(), 3);
+        let auto = groups.iter().find(|g| g.name == "Auto").unwrap();
+        assert_eq!(auto.kind, GroupKind::UrlTest);
+        assert_eq!(auto.fixed, "hk");
         let global = groups.iter().find(|g| g.name == "GLOBAL").unwrap();
         assert_eq!(global.kind, GroupKind::Selector);
         assert_eq!(global.selected, 1);
@@ -3414,21 +3418,6 @@ mod tests {
         assert_eq!(p.vehicle_type, "File");
         assert_eq!(p.rule_count, 2);
         assert_eq!(p.updated_secs, parse_rfc3339_secs("2026-12-24T15:59:47Z").unwrap());
-    }
-
-    #[test]
-    fn parses_fixed_url_test_group() {
-        let value: Value = serde_json::from_str(
-            r#"{"proxies":{
-                "hk":{"name":"hk","type":"Vless"},
-                "Auto":{"name":"Auto","type":"URLTest","now":"hk","fixed":"hk","all":["hk"]}
-            }}"#,
-        )
-        .unwrap();
-        let (groups, _) = parse_proxies(&value);
-        let auto = groups.iter().find(|g| g.name == "Auto").unwrap();
-        assert_eq!(auto.kind, GroupKind::UrlTest);
-        assert_eq!(auto.fixed, "hk");
     }
 
     #[test]
