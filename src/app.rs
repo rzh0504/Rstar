@@ -276,7 +276,6 @@ pub struct Rstar {
     appearance_synced: bool,
     pub core: Core,
     pub settings: Settings,
-    last_valid_tailscale: crate::core::profiles::TailscaleConfig,
     pub settings_ui: SettingsUi,
     pub appearance: Appearance,
     pub light_scheme: usize,
@@ -316,7 +315,6 @@ impl Rstar {
             appearance_synced: false,
             core,
             settings: Settings::default(),
-            last_valid_tailscale: crate::core::profiles::TailscaleConfig::default(),
             settings_ui: SettingsUi::default(),
             appearance: Appearance::System,
             light_scheme: 0,
@@ -349,13 +347,7 @@ impl Rstar {
     pub fn new() -> Rstar {
         let mut app = Rstar::base(Core::new(), SystemProxy::new());
         store::load(&mut app);
-        let loaded_fingerprint = store::fingerprint(&app);
-        if crate::core::profiles::validate_tailscale_config(&app.settings.tailscale).is_err() {
-            app.settings.tailscale.control_url.clear();
-            app.notify_warning("已清除不安全的 Tailscale HTTP 控制地址，请重新配置 HTTPS 地址");
-        }
-        app.last_valid_tailscale = app.settings.tailscale.clone();
-        app.last_saved = loaded_fingerprint;
+        app.last_saved = store::fingerprint(&app);
         app
     }
 
@@ -545,11 +537,9 @@ impl Rstar {
         if let Err(error) =
             crate::core::profiles::validate_tailscale_config(&self.settings.tailscale)
         {
-            self.settings.tailscale = self.last_valid_tailscale.clone();
             self.notify_error(error);
             return;
         }
-        self.last_valid_tailscale = self.settings.tailscale.clone();
         self.core.set_tailscale(self.settings.tailscale.clone());
     }
 

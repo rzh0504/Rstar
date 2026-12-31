@@ -309,16 +309,13 @@ impl Core {
         self.status.mixed_port = opts.mixed_port;
         self.status.allow_lan = opts.allow_lan;
         self.status.tun = opts.tun;
-        if let Err(error) = profiles::validate_tailscale_config(&opts.tailscale) {
+        let mut tailscale = opts.tailscale;
+        if let Err(error) = profiles::validate_tailscale_config(&tailscale) {
+            tailscale.enabled = false;
             let _ = tx.send(Event::Toast {
-                message: error,
-                kind: NoticeKind::Error,
+                message: format!("{error}；本次启动已停用 Tailscale"),
+                kind: NoticeKind::Warning,
             });
-            let _ = tx.send(Event::Offline {
-                reason: String::new(),
-            });
-            self.rx = Some(rx);
-            return;
         }
 
         let Some(bin) = find_concord() else {
@@ -384,7 +381,7 @@ impl Core {
             secret: secret.clone(),
             active_id,
             tun: opts.tun,
-            tailscale: opts.tailscale,
+            tailscale,
         };
         let profile_yaml = fs::read_to_string(self.paths.profile_file(active_id))
             .unwrap_or_else(|_| profiles::DEFAULT_PROFILE_YAML.to_string());
