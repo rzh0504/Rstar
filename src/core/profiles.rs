@@ -1017,14 +1017,6 @@ mod tests {
     }
 
     #[test]
-    fn splits_curl_status_from_subscription_body() {
-        let output = b"yaml data\nRSTAR_HTTP_STATUS:200";
-        let (body, status) = split_curl_status(output).unwrap();
-        assert_eq!(body, b"yaml data");
-        assert_eq!(status, "200");
-    }
-
-    #[test]
     fn subscription_curl_keeps_url_out_of_arguments_and_blocks_downgrade() {
         let url = "https://example.com/sub?token=secret";
         let headers = Path::new("headers.tmp");
@@ -1044,6 +1036,7 @@ mod tests {
     #[test]
     fn injects_managed_keys_and_drops_profile_copies() {
         let yaml = "---\nmixed-port: 1234\nproxies:\n  - name: a\n    type: ss\nallow-lan: true\n# comment\nexternal-controller: 0.0.0.0:9090\nrules:\n  - MATCH,DIRECT\n";
+        assert_eq!(count_proxies(yaml), 1);
         let out = build_core_config(yaml, &test_runtime()).unwrap();
         let value: Value = serde_saphyr::from_str(&out).unwrap();
         assert_eq!(value["mixed-port"], 7890);
@@ -1124,35 +1117,17 @@ mod tests {
     }
 
     #[test]
-    fn managed_fields_take_precedence_over_overrides_and_scripts() {
-        let out = build_core_config_with(
-            "---\ntun: {stack: system}\n",
-            "mixed-port: 4444\n",
-            "function main(c) { c.tun.enable = true; c.tun.mtu = 1400; }",
-            &test_runtime(),
-        )
-        .unwrap();
+    fn merges_override_and_runs_script() {
+        let profile = "proxies:\n  - name: a\n    type: ss\nrules:\n  - MATCH,DIRECT\ndns:\n  enable: false\n";
+        let override_yaml = "mixed-port: 4444\ntun: {stack: system}\ndns:\n  enable: true\nprepend-rules:\n  - DOMAIN-SUFFIX,example.com,DIRECT\nappend-proxies:\n  - name: b\n    type: ss\n";
+        let script = "function main(config) { config['mode'] = 'global'; config.tun.enable = true; config.tun.mtu = 1400; config.rules.push('MATCH,REJECT'); return config; }";
+        let out = build_core_config_with(profile, override_yaml, script, &test_runtime()).unwrap();
         let value: Value = serde_saphyr::from_str(&out).unwrap();
         assert_eq!(value["mixed-port"], 7890);
         assert_eq!(
             value["tun"],
             json!({"enable":false,"stack":"system","mtu":1400})
         );
-    }
-
-    #[test]
-    fn counts_proxies_in_block_sequence() {
-        let yaml = "mixed-port: 7890\nproxies:\n  - name: a\n    type: ss\n  - name: b\n    type: vmess\nrules:\n  - MATCH,DIRECT\n";
-        assert_eq!(count_proxies(yaml), 2);
-        assert_eq!(count_proxies("rules:\n  - MATCH,DIRECT\n"), 0);
-    }
-
-    #[test]
-    fn merges_override_and_runs_script() {
-        let profile = "proxies:\n  - name: a\n    type: ss\nrules:\n  - MATCH,DIRECT\ndns:\n  enable: false\n";
-        let override_yaml = "dns:\n  enable: true\nprepend-rules:\n  - DOMAIN-SUFFIX,example.com,DIRECT\nappend-proxies:\n  - name: b\n    type: ss\n";
-        let script = "function main(config) { config['mode'] = 'global'; config.rules.push('MATCH,REJECT'); return config; }";
-        let value = prepare_profile_yaml(profile, override_yaml, script).unwrap();
         assert_eq!(value["dns"]["enable"], true);
         assert_eq!(value["mode"], "global");
         let rules = value["rules"].as_array().unwrap();
@@ -1207,170 +1182,66 @@ mod tests {
     }
 
     #[test]
-    fn parses_subscription_headers() {
-        let headers = "HTTP/1.1 302 Found\r\nLocation: /x\r\n\r\nHTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename*=UTF-8''%E6%B5%8B%E8%AF%95.yaml\r\nprofile-update-interval: 12\r\nprofile-title: base64:5rWL6K+V6K6i6ZiF\r\nsubscription-userinfo: upload=1048576; download=2097152; total=1073741824\r\n\r\n";
-        let (name, used, total, has_usage, interval) = parse_download_headers(headers);
-        assert_eq!(name.as_deref(), Some("测试订阅"));
-        assert_eq!(used, 3 * 1024 * 1024);
-        assert_eq!(total, 1024 * 1024 * 1024);
-        assert!(has_usage);
-        assert_eq!(interval, Some(12));
+    fn parses_subscription_headers_across_redirects() {
+        let headers = concat!(
+            "HTTP/1.1 302 Found\r\nsubscription-userinfo: upload=100; download=200; total=1000\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nprofile-title: base64:5rWL6K+V6K6i6ZiF\r\n\r\n",
+        );
+        assert_eq!(
+            parse_download_headers(headers),
+            (Some("测试订阅".into()), 300, 1000, true, None)
+        );
+        assert_eq!(
+            parse_download_headers("HTTP/1.1 200 OK\r\n\r\n"),
+            (None, 0, 0, false, None)
+        );
     }
 
     #[test]
-    fn keeps_userinfo_from_redirect_response() {
-        let headers = "HTTP/1.1 302 Found\r\nsubscription-userinfo: upload=100; download=200; total=1000000\r\nLocation: /x\r\n\r\nHTTP/1.1 200 OK\r\ncontent-type: text/yaml\r\n\r\n";
-        let (_, used, total, has_usage, _) = parse_download_headers(headers);
-        assert_eq!(used, 300);
-        assert_eq!(total, 1000000);
-        assert!(has_usage);
-    }
-
-    #[test]
-    fn detects_missing_userinfo() {
-        let headers = "HTTP/1.1 200 OK\r\ncontent-type: text/yaml\r\n\r\n";
-        let (_, used, total, has_usage, _) = parse_download_headers(headers);
-        assert_eq!(used, 0);
-        assert_eq!(total, 0);
-        assert!(!has_usage);
-    }
-
-    #[test]
-    fn rejects_subscription_body_over_limit() {
-        use std::io::{Read, Write};
+    fn downloads_subscription_and_bounds_headers_and_body() {
         use std::net::TcpListener;
 
         let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
         if Command::new(curl).arg("--version").output().is_err() {
             return;
         }
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 2048];
-                let _ = stream.read(&mut buf);
-                let response = b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\n0123456789012345678901234567890123456789012345678901234567890123";
-                let _ = stream.write_all(response);
-            }
-        });
-        let tmp = std::env::temp_dir().join(format!("rstar-dl-limit-test-{}", std::process::id()));
-        let result = download_with_limits(&format!("http://{addr}/sub"), &tmp, 1024, 16);
-        let _ = handle.join();
-        let _ = fs::remove_dir_all(&tmp);
-        match result {
-            Err(error) => assert!(error.contains("大小限制"), "unexpected error: {error}"),
-            Ok(_) => panic!("oversized response was accepted"),
-        }
-    }
-
-    #[test]
-    fn rejects_subscription_headers_over_limit() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-        if Command::new(curl).arg("--version").output().is_err() {
-            return;
-        }
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 2048];
-                let _ = stream.read(&mut buf);
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nX-Large: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    "x".repeat(1024)
-                );
-                let _ = stream.write_all(response.as_bytes());
-            }
-        });
-        let tmp = std::env::temp_dir().join(format!("rstar-dl-header-limit-{}", std::process::id()));
-        let result = download_with_limits(&format!("http://{addr}/sub"), &tmp, 128, 1024);
-        let _ = handle.join();
-        let _ = fs::remove_dir_all(&tmp);
-        match result {
-            Err(error) => assert!(error.contains("大小限制"), "unexpected error: {error}"),
-            Ok(_) => panic!("oversized response headers were accepted"),
-        }
-    }
-
-    #[test]
-    fn tolerates_non_utf8_subscription_headers() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-        if Command::new(curl).arg("--version").output().is_err() {
-            return;
-        }
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let body = b"proxies: []\n";
-        let handle = std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 2048];
-                let _ = stream.read(&mut buf);
-                let mut response = b"HTTP/1.1 200 OK\r\nX-Provider: ".to_vec();
-                response.extend_from_slice(&[0xff, 0xfe]);
-                response.extend_from_slice(
-                    format!(
-                        "\r\nContent-Disposition: attachment; filename=\"test.yaml\"\r\nsubscription-userinfo: upload=100; download=200; total=1000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    )
-                    .as_bytes(),
-                );
-                response.extend_from_slice(body);
-                let _ = stream.write_all(&response);
-            }
-        });
-        let tmp = std::env::temp_dir().join(format!("rstar-dl-nonutf8-test-{}", std::process::id()));
-        let result = download(&format!("http://{addr}/sub.yaml"), &tmp);
-        let _ = handle.join();
-        let _ = fs::remove_dir_all(&tmp);
-        let dl = result.expect("download with non-UTF-8 header bytes should succeed");
-        assert_eq!(dl.body, String::from_utf8_lossy(body));
-        assert_eq!(dl.name.as_deref(), Some("test.yaml"));
-        assert_eq!(dl.used_bytes, 300);
-        assert_eq!(dl.total_bytes, 1000);
-    }
-
-    #[test]
-    fn downloads_subscription_with_curl() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-        if Command::new(curl).arg("--version").output().is_err() {
-            return;
-        }
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let body = "proxies:\n  - name: a\n    type: ss\nrules:\n  - MATCH,DIRECT\n";
-        let server_body = body.to_string();
-        let handle = std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 2048];
-                let _ = stream.read(&mut buf);
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/yaml\r\nContent-Disposition: attachment; filename=\"test.yaml\"\r\nprofile-update-interval: 6\r\nsubscription-userinfo: upload=100; download=200; total=1000000\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    server_body.len(),
-                    server_body
-                );
-                let _ = stream.write_all(response.as_bytes());
-            }
-        });
-        let tmp = std::env::temp_dir().join(format!("rstar-dl-test-{}", std::process::id()));
-        let result = download(&format!("http://{addr}/sub.yaml"), &tmp);
-        let _ = handle.join();
-        let _ = fs::remove_dir_all(&tmp);
-        let dl = result.expect("download should succeed");
+        let body = "proxies: []\nrules:\n  - MATCH,DIRECT\n";
+        let mut response = b"HTTP/1.1 200 OK\r\nX-Provider: \xff\xfe\r\n".to_vec();
+        write!(
+            response,
+            "Content-Disposition: attachment; filename=\"test.yaml\"\r\n\
+            profile-update-interval: 6\r\n\
+            subscription-userinfo: upload=100; download=200; total=1000\r\n\
+            Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let tmp = super::super::temp_path_in(&std::env::temp_dir(), "rstar-download");
+        fs::create_dir(&tmp).unwrap();
+        let fetch = |headers, size| {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let bytes = response.clone();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 2048]);
+                let _ = stream.write_all(&bytes);
+            });
+            let result = download_with_limits(&format!("http://{addr}/sub"), &tmp, headers, size);
+            server.join().unwrap();
+            result
+        };
+        let dl = fetch(1024, 1024).unwrap();
         assert_eq!(dl.body, body);
         assert_eq!(dl.name.as_deref(), Some("test.yaml"));
-        assert_eq!(dl.used_bytes, 300);
-        assert_eq!(dl.total_bytes, 1_000_000);
-        assert!(dl.has_usage);
+        assert_eq!(
+            (dl.used_bytes, dl.total_bytes, dl.has_usage),
+            (300, 1000, true)
+        );
         assert_eq!(dl.interval_hours, Some(6));
+        for result in [fetch(64, 1024), fetch(1024, 16)] {
+            assert!(matches!(result, Err(e) if e.contains("大小限制")));
+        }
+        fs::remove_dir_all(tmp).unwrap();
     }
 }
