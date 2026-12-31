@@ -70,19 +70,18 @@ fn load_snapshot() -> Option<Snapshot> {
     })
 }
 
-fn save_snapshot(snapshot: &Snapshot) {
+fn save_snapshot(snapshot: &Snapshot) -> Result<(), String> {
     let path = snapshot_path();
     if let Some(dir) = path.parent() {
-        let _ = fs::create_dir_all(dir);
+        fs::create_dir_all(dir).map_err(|e| format!("创建代理快照目录失败：{e}"))?;
     }
     let value = json!({
         "enable": snapshot.enable,
         "server": snapshot.server,
         "override": snapshot.override_list,
     });
-    if let Ok(text) = serde_json::to_string(&value) {
-        let _ = store::write_atomic(&path, &text);
-    }
+    store::write_atomic(&path, &value.to_string())
+        .map_err(|e| format!("保存系统代理快照失败：{e}"))
 }
 
 struct GuardState {
@@ -237,6 +236,21 @@ impl SystemProxy {
         }
     }
 
+    fn ensure_snapshot(&mut self) -> Result<(), String> {
+        if let Some(snapshot) = &self.snapshot {
+            return save_snapshot(snapshot);
+        }
+        let snapshot = Snapshot {
+            enable: winutil::reg_get_u32(INTERNET_SETTINGS, "ProxyEnable"),
+            server: winutil::reg_get_str(INTERNET_SETTINGS, "ProxyServer"),
+            override_list: winutil::reg_get_str(INTERNET_SETTINGS, "ProxyOverride"),
+        };
+        // A failed first save must not trigger a registry restore on shutdown.
+        save_snapshot(&snapshot)?;
+        self.snapshot = Some(snapshot);
+        Ok(())
+    }
+
     /// Keeps the Windows proxy pointed at `127.0.0.1:{port}` with `bypass` while `enabled`,
     /// restoring the previous settings otherwise.
     pub fn sync(
@@ -267,17 +281,7 @@ impl SystemProxy {
                 return Ok(SyncOutcome::Unchanged);
             }
             let first = self.snapshot.is_none();
-            if first {
-                self.snapshot = Some(Snapshot {
-                    enable: winutil::reg_get_u32(INTERNET_SETTINGS, "ProxyEnable"),
-                    server: winutil::reg_get_str(INTERNET_SETTINGS, "ProxyServer"),
-                    override_list: winutil::reg_get_str(INTERNET_SETTINGS, "ProxyOverride"),
-                });
-            }
-            if let Some(snapshot) = &self.snapshot {
-                save_snapshot(snapshot);
-            }
-            match apply(port, bypass) {
+            match self.ensure_snapshot().and_then(|()| apply(port, bypass)) {
                 Ok(()) => {
                     self.applied_port = Some(port);
                     self.applied_bypass = Some(bypass.to_string());
@@ -306,6 +310,7 @@ impl SystemProxy {
                 guard.disable();
             }
             if self.applied_port.is_none() && self.snapshot.is_none() {
+                self.failed_at = None;
                 return Ok(SyncOutcome::Unchanged);
             }
             if self.restore_failed_at.is_some_and(|at| at.elapsed() < RETRY_INTERVAL) {
