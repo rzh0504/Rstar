@@ -90,6 +90,28 @@ fn group_delay(
     }
 }
 
+fn visible_nodes(
+    groups: &[ProxyGroup],
+    group: &ProxyGroup,
+    testing_nodes: &HashSet<String>,
+    sort: ProxySort,
+    hide_failed: bool,
+) -> Vec<(usize, Delay, bool)> {
+    let mut nodes = Vec::with_capacity(group.nodes.len());
+    for (index, node) in group.nodes.iter().enumerate() {
+        let (delay, testing) = resolved_delay(groups, node, testing_nodes, 0);
+        if !hide_failed || delay != Delay::Timeout || testing {
+            nodes.push((index, delay, testing));
+        }
+    }
+    match sort {
+        ProxySort::Default => {}
+        ProxySort::Delay => nodes.sort_by_key(|&(_, delay, _)| delay_rank(delay)),
+        ProxySort::Name => nodes.sort_by_cached_key(|&(i, _, _)| group.nodes[i].name.to_lowercase()),
+    }
+    nodes
+}
+
 fn current_name(group: &ProxyGroup) -> Option<&str> {
     match group.kind {
         GroupKind::Selector | GroupKind::Fallback => {
@@ -401,20 +423,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         .copied()
                         .unwrap_or(app.settings.proxy_sort);
                     let hide_failed = app.proxy_ui.hide_failed.contains(group.name.as_str());
-                    let mut matches: Vec<usize> = (0..group.nodes.len())
-                        .filter(|&ni| !hide_failed || group.nodes[ni].delay != Delay::Timeout)
-                        .collect();
-                    match sort {
-                        ProxySort::Default => {}
-                        ProxySort::Delay => {
-                            matches.sort_by_key(|&ni| delay_rank(group.nodes[ni].delay));
-                        }
-                        ProxySort::Name => {
-                            matches.sort_by_cached_key(|&ni| {
-                                group.nodes[ni].name.to_lowercase()
-                            });
-                        }
-                    }
                     shown_any = true;
                     let testing = app.core.testing.contains(&group.name);
                     let fixable = group.kind == GroupKind::UrlTest;
@@ -447,6 +455,13 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             );
                             header_rect = Some(header.rect());
                             if open {
+                                let matches = visible_nodes(
+                                    &app.core.groups,
+                                    group,
+                                    &app.core.testing_nodes,
+                                    sort,
+                                    hide_failed,
+                                );
                                 let grid = Style::column()
                                     .w_fill()
                                     .opacity(reveal)
@@ -456,14 +471,8 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         ui.text("已隐藏全部失效节点").text_sm().muted();
                                     } else {
                                         ui.grid(228.0).w_fill().gap(8.0).children(|ui| {
-                                            for &ni in &matches {
+                                            for &(ni, delay, testing) in &matches {
                                                 let node = &group.nodes[ni];
-                                                let (delay, testing) = resolved_delay(
-                                                    &app.core.groups,
-                                                    node,
-                                                    &app.core.testing_nodes,
-                                                    0,
-                                                );
                                                 let selected = selectable
                                                     && match group.kind {
                                                         GroupKind::Selector => {
@@ -774,8 +783,14 @@ mod tests {
     fn selector_reflects_load_balance_delay_and_testing_state() {
         let mut member = node("香港节点", Delay::Untested);
         member.proto = "分组".into();
+        let mut failed = node("日本节点", Delay::Ms(1));
+        failed.proto = "分组".into();
         let groups = vec![
-            group("节点选择", GroupKind::Selector, vec![member]),
+            group(
+                "节点选择",
+                GroupKind::Selector,
+                vec![member, failed, node("直连", Delay::Ms(200))],
+            ),
             group(
                 "香港节点",
                 GroupKind::LoadBalance,
@@ -794,8 +809,8 @@ mod tests {
             Some((Delay::Ms(151), true))
         );
         assert_eq!(
-            group_delay(&groups, "日本节点", &testing, 0),
-            Some((Delay::Timeout, false))
+            visible_nodes(&groups, &groups[0], &testing, ProxySort::Delay, true),
+            [(0, Delay::Ms(151), true), (2, Delay::Ms(200), false)]
         );
     }
 }
