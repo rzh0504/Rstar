@@ -177,69 +177,7 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
                             });
                         });
                     if state.editor.find_open {
-                        ui.row()
-                            .w_fill()
-                            .gap(6.0)
-                            .items_center()
-                            .children(|ui| {
-                                let query = ui
-                                    .text_input(&mut state.editor.find_query)
-                                    .placeholder("查找")
-                                    .mono()
-                                    .small()
-                                    .w(190.0)
-                                    .aria_label("查找")
-                                    .response();
-                                if state.editor.find_focus {
-                                    ui.focus(&query);
-                                    state.editor.find_focus = false;
-                                }
-                                let replace = ui
-                                    .text_input(&mut state.editor.replace_text)
-                                    .placeholder("替换为")
-                                    .mono()
-                                    .small()
-                                    .w(190.0)
-                                    .aria_label("替换为")
-                                    .response();
-                                let count = state.editor.match_count();
-                                ui.text(format!("{count} 处")).text_sm().muted();
-                                if query.submitted() || ui.button("下一个").small().outline().clicked() {
-                                    state.editor.find_next();
-                                    ui.request_repaint();
-                                }
-                                if ui.button("上一个").small().outline().clicked() {
-                                    state.editor.find_prev();
-                                    ui.request_repaint();
-                                }
-                                if ui.button("替换").small().outline().clicked() {
-                                    state.editor.replace_current();
-                                    ui.request_repaint();
-                                }
-                                if ui.button("全部替换").small().outline().clicked() {
-                                    let n = state.editor.replace_all();
-                                    if n > 0 {
-                                        notice = Some(format!("已替换 {n} 处"));
-                                    }
-                                    ui.request_repaint();
-                                }
-                                if replace.submitted() {
-                                    state.editor.replace_current();
-                                    ui.request_repaint();
-                                }
-                                ui.spacer();
-                                if ui
-                                    .button("")
-                                    .icon(IconName::Close)
-                                    .icon_only()
-                                    .ghost()
-                                    .small()
-                                    .tooltip("关闭查找")
-                                    .clicked()
-                                {
-                                    state.editor.close_find();
-                                }
-                            });
+                        notice = find_bar(ui, &mut state.editor);
                     }
                     if state.editor.goto_open {
                         ui.row()
@@ -415,6 +353,74 @@ pub fn show_window(app: &mut Rstar, ui: &mut Ui<'_>) {
         app.notify_success(message);
     }
     dialogs(app, ui);
+}
+
+fn find_bar(ui: &mut Ui<'_>, editor: &mut code_editor::CodeEditor) -> Option<String> {
+    let layout = if ui.available_width() < 52.0 * ui.theme().font_size {
+        Style::column()
+    } else {
+        Style::row()
+    };
+    let mut notice = None;
+    ui.container(layout.w_fill().gap(8.0)).children(|ui| {
+        ui.row().w_fill().gap(6.0).items_center().children(|ui| {
+            let query = ui
+                .text_input(&mut editor.find_query)
+                .placeholder("查找")
+                .mono()
+                .small()
+                .w_fill()
+                .aria_label("查找")
+                .response();
+            if editor.find_focus {
+                ui.focus(&query);
+                editor.find_focus = false;
+            }
+            ui.text(format!("{} 处", editor.match_count())).text_sm().muted();
+            if ui.button("下一个").small().outline().clicked() || query.submitted() {
+                editor.find_next();
+                ui.request_repaint();
+            }
+            if ui.button("上一个").small().outline().clicked() {
+                editor.find_prev();
+                ui.request_repaint();
+            }
+        });
+        ui.row().w_fill().gap(6.0).items_center().children(|ui| {
+            let replace = ui
+                .text_input(&mut editor.replace_text)
+                .placeholder("替换为")
+                .mono()
+                .small()
+                .w_fill()
+                .aria_label("替换为")
+                .response();
+            if ui.button("替换").small().outline().clicked() || replace.submitted() {
+                editor.replace_current();
+                ui.request_repaint();
+            }
+            if ui.button("全部替换").small().outline().clicked() {
+                let n = editor.replace_all();
+                if n > 0 {
+                    notice = Some(format!("已替换 {n} 处"));
+                }
+                ui.request_repaint();
+            }
+            if ui
+                .button("")
+                .icon(IconName::Close)
+                .icon_only()
+                .ghost()
+                .small()
+                .tooltip("关闭查找")
+                .aria_label("关闭查找")
+                .clicked()
+            {
+                editor.close_find();
+            }
+        });
+    });
+    notice
 }
 
 pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
