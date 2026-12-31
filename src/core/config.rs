@@ -164,22 +164,6 @@ impl Core {
             }
         });
     }
-
-    pub fn reload(&mut self) {
-        self.enqueue_config(move |shared| match reload_active(&shared) {
-            Ok(()) => {
-                shared.emit(Event::Toast {
-                    message: "配置已重新加载".into(),
-                    kind: NoticeKind::Info,
-                });
-                refresh_now(&shared);
-            }
-            Err(e) => shared.emit(Event::Toast {
-                message: format!("重新加载失败：{e}"),
-                kind: NoticeKind::Error,
-            }),
-        });
-    }
 }
 
 /// Runs config mutations sequentially so overlapping UI actions cannot reorder API calls.

@@ -18,11 +18,17 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             &format!("共 {rule_set_count} 条规则集，按顺序匹配"),
             |ui| {
                 if ui
-                    .button("更新")
+                    .button("更新全部")
                     .icon(IconName::Refresh)
+                    .loading(app.core.updating_rules)
+                    .disabled(
+                        !app.core.status.running || rule_set_count == 0 || app.core.updating_rules,
+                    )
+                    .tooltip("更新所有引用的远程和本地文件规则集")
                     .clicked()
+                    && let Err(message) = app.core.update_rule_providers()
                 {
-                    app.core.reload();
+                    app.notify_error(message);
                 }
             },
         );

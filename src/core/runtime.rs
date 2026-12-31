@@ -216,6 +216,7 @@ impl Core {
     }
 
     fn stop_runtime(&mut self) {
+        self.updating_rules = false;
         self.config_tx = None;
         self.pending_ports.clear();
         self.schedule_tx = None;

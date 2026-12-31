@@ -6,6 +6,7 @@ pub mod http;
 mod latency;
 mod parser;
 pub mod profiles;
+mod rules;
 mod runtime;
 mod subscription;
 mod ws;
@@ -27,7 +28,8 @@ use self::config::{ConfigTask, refresh_configs};
 use self::events::Event;
 pub use self::events::{Notice, NoticeKind};
 use self::http::Api;
-use self::parser::{parse_connections, parse_proxies, parse_rule_providers, parse_rules};
+use self::parser::{parse_connections, parse_proxies};
+use self::rules::refresh_rules;
 use crate::downloads::DownloadQueue;
 use crate::logfile::LogFile;
 use crate::model::*;
@@ -186,6 +188,7 @@ pub struct Core {
     pub closed_connections: VecDeque<ClosedConnection>,
     pub rules: Vec<RuleEntry>,
     pub rule_providers: Vec<RuleProvider>,
+    pub updating_rules: bool,
     pub tailscale_login_url: String,
     pub rules_version: u64,
     pub logs: VecDeque<LogLine>,
@@ -242,6 +245,7 @@ impl Core {
             closed_connections: VecDeque::new(),
             rules: Vec::new(),
             rule_providers: Vec::new(),
+            updating_rules: false,
             tailscale_login_url: String::new(),
             rules_version: 0,
             logs: VecDeque::new(),
@@ -346,10 +350,6 @@ impl Core {
                 refresh_proxies(&shared);
             });
         }
-    }
-
-    pub fn refresh_rules_now(&mut self) {
-        self.spawn(|shared| refresh_rules(&shared));
     }
 
     pub fn refresh_proxies_now(&mut self) {
@@ -573,26 +573,6 @@ fn refresh_proxies_with(shared: &Shared, report: bool) {
                 });
             }
         }
-    }
-}
-
-fn refresh_rules(shared: &Shared) {
-    match shared.api.get_rules() {
-        Ok(value) => shared.emit(Event::Rules(parse_rules(&value))),
-        Err(e) => {
-            shared.emit(Event::Toast {
-                message: format!("读取规则失败：{e}"),
-                kind: NoticeKind::Error,
-            });
-            return;
-        }
-    }
-    match shared.api.get_providers_rules() {
-        Ok(value) => shared.emit(Event::RuleProviders(parse_rule_providers(&value))),
-        Err(e) => shared.emit(Event::Toast {
-            message: format!("读取规则组失败：{e}"),
-            kind: NoticeKind::Error,
-        }),
     }
 }
 

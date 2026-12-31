@@ -37,6 +37,7 @@ pub(super) enum Event {
     Proxies(Vec<ProxyGroup>),
     Rules(Vec<RuleEntry>),
     RuleProviders(Vec<RuleProvider>),
+    RuleUpdateDone(Notice),
     TailscaleLogin(String),
     Connections {
         items: Vec<Connection>,
@@ -100,6 +101,7 @@ impl Core {
                     self.status.running = false;
                     self.status.version.clear();
                     self.pending_ports.clear();
+                    self.updating_rules = false;
                     self.testing.clear();
                     self.testing_nodes.clear();
                     let old = std::mem::take(&mut self.connections);
@@ -139,6 +141,12 @@ impl Core {
                 }
                 Event::RuleProviders(providers) => {
                     self.rule_providers = providers;
+                }
+                Event::RuleUpdateDone(notice) => {
+                    self.updating_rules = false;
+                    if self.status.running {
+                        notices.push(notice);
+                    }
                 }
                 Event::TailscaleLogin(url) => {
                     if url.is_empty() {
