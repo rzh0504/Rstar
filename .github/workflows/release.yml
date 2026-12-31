@@ -27,6 +27,8 @@ env:
   CONCORD_TAG: "v0.1.1+3"
   CONCORD_ZIP: "concord-v0.1.1.3-x86_64-pc-windows-msvc.zip"
   CONCORD_ZIP_SHA256: "3618d6bbd71a27e94e6a42f20c8380a73c7e1ebf645b842fb8c2bbeb53881394"
+  INNO_TAG: "is-7_1_1"
+  INNO_EXE: "innosetup-7.1.1-x64.exe"
 
 jobs:
   build:
@@ -64,13 +66,36 @@ jobs:
                   zf.write(Path("staging") / name, arcname=name)
           print(f"wrote {out} ({out.stat().st_size} bytes)")
           PY
-          (cd dist && sha256sum rstar-windows-x86_64.zip > SHA256SUMS)
+      - name: Install Inno Setup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p inno-dl
+          gh release download "$INNO_TAG" --repo jrsoftware/issrc --pattern "$INNO_EXE" --dir inno-dl --clobber
+          export INNO_INSTALLER="$(cygpath -w "$PWD/inno-dl/$INNO_EXE")"
+          powershell.exe -NoProfile -Command '$sig = Get-AuthenticodeSignature -LiteralPath $env:INNO_INSTALLER; if ($sig.Status -ne "Valid") { throw "Invalid Inno Setup signature: $($sig.Status)" }'
+          TEMP_DIR="$(cygpath -u "$RUNNER_TEMP")"
+          MSYS2_ARG_CONV_EXCL="*" "$INNO_INSTALLER" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER "/DIR=$(cygpath -w "$TEMP_DIR/inno-app")"
+          test -f "$TEMP_DIR/inno-app/ISCC.exe"
+      - name: Build setup installer
+        run: |
+          APP_VERSION=$(python -I -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['package']['version'])")
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          ISCC="$(cygpath -u "$RUNNER_TEMP")/inno-app/ISCC.exe"
+          MSYS2_ARG_CONV_EXCL="*" "$ISCC" \
+            /DAppVersion="$APP_VERSION" \
+            /DRstarDir="$(cygpath -w "$PWD/target/release")" \
+            /DConcordDir="$(cygpath -w "$PWD/sidecar")" \
+            /DSetupOutputDir="$(cygpath -w "$PWD/dist")" \
+            installer/rstar.iss
+          (cd dist && sha256sum rstar-windows-x86_64.zip "rstar-setup-$APP_VERSION.exe" > SHA256SUMS)
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
           name: rstar-windows-x86_64
           path: |
             dist/rstar-windows-x86_64.zip
+            dist/rstar-setup-*.exe
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 30
@@ -85,7 +110,7 @@ jobs:
             args+=(--prerelease)
           fi
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" dist/rstar-windows-x86_64.zip dist/SHA256SUMS --clobber
+            gh release upload "$RELEASE_TAG" dist/rstar-windows-x86_64.zip dist/rstar-setup-*.exe dist/SHA256SUMS --clobber
           else
-            gh release create "$RELEASE_TAG" dist/rstar-windows-x86_64.zip dist/SHA256SUMS "${args[@]}"
+            gh release create "$RELEASE_TAG" dist/rstar-windows-x86_64.zip dist/rstar-setup-*.exe dist/SHA256SUMS "${args[@]}"
           fi
