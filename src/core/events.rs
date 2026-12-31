@@ -196,23 +196,7 @@ impl Core {
                     }
                 }
                 Event::Toast { message, kind } => notices.push(Notice { message, kind }),
-                Event::AutoUpdateTick => {
-                    let now = now_unix();
-                    let due: Vec<u64> = self
-                        .profiles
-                        .iter()
-                        .filter(|profile| {
-                            Self::due_for(profile, self.auto_retry.get(&profile.id))
-                                .is_some_and(|at| now >= at)
-                        })
-                        .map(|profile| profile.id)
-                        .collect();
-                    for id in due {
-                        let attempts = self.auto_retry.get(&id).map_or(0, |&(n, _)| n);
-                        self.auto_retry.insert(id, (attempts, now + 300));
-                        self.update_profile(id);
-                    }
-                }
+                Event::AutoUpdateTick => self.update_due_profiles(),
                 Event::TestNode { node, delay } => {
                     self.testing_nodes.remove(&node);
                     for group in &mut self.groups {
