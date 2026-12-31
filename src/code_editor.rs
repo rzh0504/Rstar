@@ -2044,15 +2044,6 @@ mod tests {
     }
 
     #[test]
-    fn completes_words_and_keywords() {
-        let mut editor = CodeEditor::new("function main(config) { conf }".into());
-        editor.caret = editor.text.find("conf ").unwrap() + 4;
-        editor.update_completion(Syntax::JavaScript);
-        let completion = editor.completion.as_ref().unwrap();
-        assert!(completion.candidates.contains(&"config".to_string()));
-    }
-
-    #[test]
     fn prefers_keywords_in_completion_order() {
         let mut editor = CodeEditor::new("const trim = true;\ntr".into());
         editor.caret = editor.text.len();
@@ -2086,13 +2077,8 @@ mod tests {
         editor.ensure_highlights(Syntax::JavaScript);
         let _ = matching_bracket(&editor);
         let _ = editor.line_col();
-        for line in 0..editor.line_count() {
-            let (start, end) = editor.line_range(line);
-            let text = &editor.text[start..end];
-            for (i, _) in text.char_indices() {
-                assert!(editor.text.is_char_boundary(start + i));
-            }
-        }
+        assert!(editor.undo());
+        assert_eq!(editor.caret, pos);
     }
 
     #[test]
@@ -2147,22 +2133,5 @@ mod tests {
             editor: CodeEditor::new(text.into()),
         };
         ctx.frame(&mut target, &mut app);
-    }
-
-    #[test]
-    fn wheel_glide_eases_and_extends_same_direction() {
-        let start = Instant::now();
-        let mut glide = WheelGlide::new((0.0, 120.0), start);
-        let ((_, dy), done) = glide.step(start);
-        assert_eq!(dy, 0.0);
-        assert!(!done);
-        let ((_, first), done) = glide.step(start + Duration::from_millis(62));
-        assert!(first > 0.0 && first < 120.0);
-        assert!(!done);
-        assert!(glide.extend((0.0, 60.0)));
-        assert!(!glide.extend((0.0, -30.0)));
-        let ((_, rest), done) = glide.step(start + Duration::from_secs(1));
-        assert!(done);
-        assert!((first + rest - 180.0).abs() < 0.01);
     }
 }

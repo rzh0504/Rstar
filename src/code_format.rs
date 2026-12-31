@@ -623,39 +623,48 @@ mod tests {
 
     #[test]
     fn formats_yaml_layout_and_keeps_comments() {
-        let src = "dns:\n    enable: true\n    nameserver:\n        - 1.1.1.1\n        - 8.8.8.8\n# top comment\nrules:\n    - DOMAIN-SUFFIX,example.com,DIRECT\n    - MATCH,DIRECT\nscript: |\n    line 1\n      line 2\nmap:   {a: 1}\ndesc: \"a: b\"\n";
+        let src = concat!(
+            "dns:\n    enable: true\n    nameserver:\n        - 1.1.1.1\n        - 8.8.8.8\n",
+            "# top comment\nrules:\n    - DOMAIN-SUFFIX,example.com,DIRECT\n",
+            "    - MATCH,DIRECT\nscript: |\n    line 1\n      line 2\nproxy-groups:\n",
+            "    - name: HK\n      type: select\n      proxies:\n          - DIRECT\n",
+            "map:   {a: 1}\ndesc: \"a: b\"\n",
+        );
         let out = format_yaml(src);
         assert_eq!(
             out,
-            "dns:\n  enable: true\n  nameserver:\n    - 1.1.1.1\n    - 8.8.8.8\n# top comment\nrules:\n  - DOMAIN-SUFFIX,example.com,DIRECT\n  - MATCH,DIRECT\nscript: |\n    line 1\n      line 2\nmap: {a: 1}\ndesc: \"a: b\"\n"
+            concat!(
+                "dns:\n  enable: true\n  nameserver:\n    - 1.1.1.1\n    - 8.8.8.8\n",
+                "# top comment\nrules:\n  - DOMAIN-SUFFIX,example.com,DIRECT\n  - MATCH,DIRECT\n",
+                "script: |\n    line 1\n      line 2\nproxy-groups:\n  - name: HK\n",
+                "    type: select\n    proxies:\n      - DIRECT\nmap: {a: 1}\ndesc: \"a: b\"\n",
+            )
         );
     }
 
     #[test]
     fn formats_js_indent_and_spacing() {
-        let src = "const config=[\n    { name: \"a\", urls: \"https://x\", includeAllNodes: true },\n];\nfunction main(config){\n  const re = /[^\\p{L}\\p{N}\\s]/gu;\n  const id = `${a}_${b+1}`;\n  if(config.proxies){return config;}else{return null;}\n  // comment\n  const x = a/b + (c?d:e);\n  return {a:1, b:[1,2,3]};\n}\n";
+        let src = concat!(
+            "const config=[\n",
+            "    { name: \"a\", urls: \"https://x\", includeAllNodes: true },\n];\n",
+            "function main(config){\n  const re = /[^\\p{L}\\p{N}\\s]/gu;\n",
+            "  const id = `${a}_${b+1}`;\n",
+            "  if(config.proxies){return config;}else{return null;}\n  // comment\n",
+            "  const x = a/b + (c?d:e);\n  return {a:1, b:[1,2,3]};\n}\n/re/.test(s);\n",
+        );
         let out = format_js(src);
         assert_eq!(
             out,
-            "const config = [\n  { name: \"a\", urls: \"https://x\", includeAllNodes: true },\n];\nfunction main(config) {\n  const re = /[^\\p{L}\\p{N}\\s]/gu;\n  const id = `${a}_${b+1}`;\n  if (config.proxies) { return config; } else { return null; }\n  // comment\n  const x = a / b + (c ? d : e);\n  return { a: 1, b: [1, 2, 3] };\n}\n"
+            concat!(
+                "const config = [\n",
+                "  { name: \"a\", urls: \"https://x\", includeAllNodes: true },\n];\n",
+                "function main(config) {\n  const re = /[^\\p{L}\\p{N}\\s]/gu;\n",
+                "  const id = `${a}_${b+1}`;\n",
+                "  if (config.proxies) { return config; } else { return null; }\n  // comment\n",
+                "  const x = a / b + (c ? d : e);\n  return { a: 1, b: [1, 2, 3] };\n}\n",
+                "/re/.test(s);\n",
+            )
         );
-    }
-
-    #[test]
-    fn formats_yaml_nested_list_continuation() {
-        let src = "proxy-groups:\n    - name: HK\n      type: select\n      proxies:\n          - DIRECT\n";
-        let out = format_yaml(src);
-        assert_eq!(
-            out,
-            "proxy-groups:\n  - name: HK\n    type: select\n    proxies:\n      - DIRECT\n"
-        );
-    }
-
-    #[test]
-    fn formats_js_regex_after_block() {
-        let src = "function main(){if(x){y();}}\n/re/.test(s);\n";
-        let out = format_js(src);
-        assert_eq!(out, "function main() { if (x) { y(); } }\n/re/.test(s);\n");
     }
 
     #[test]
