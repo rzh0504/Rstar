@@ -6,9 +6,6 @@ use crate::widgets;
 
 pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
     let t = ui.theme();
-    let query = app.log_ui.query.trim().to_lowercase();
-    let level = app.log_ui.level;
-    let reverse = app.log_ui.reverse;
     let mut open_dir = false;
 
     ui.column().fill().p(24.0).gap(14.0).children(|ui| {
@@ -37,7 +34,8 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             ui.text_input(&mut app.log_ui.query)
                 .icon(IconName::Search)
                 .clearable()
-                .w(280.0);
+                .aria_label("搜索日志")
+                .w_fill();
             ui.segmented(&mut app.log_ui.level)
                 .aria_label("日志级别")
                 .children(|group| {
@@ -47,10 +45,12 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     group.item(LevelFilter::Warning, "警告");
                     group.item(LevelFilter::Error, "错误");
                 });
-            ui.spacer();
             ui.switch(&mut app.log_ui.follow, "自动滚动").aria_label("自动滚动");
         });
 
+        let query = app.log_ui.query.trim().to_lowercase();
+        let level = app.log_ui.level;
+        let reverse = app.log_ui.reverse;
         let mut shown: Vec<&LogLine> = app
             .core
             .logs
@@ -78,7 +78,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             .bg(widgets::soft_bg(&t))
             .overflow_hidden();
         ui.container(card).children(|ui| {
-            let list = ui.list(shown.len()).row_height(26.0).fill();
+            let list = ui.list(shown.len()).row_height(t.font_size_sm + 14.0).fill();
             let list = if follow { list.stick_to_end() } else { list };
             let list = list.row_key(|row| shown[row].seq);
             list.show(|ui, i| {
@@ -100,15 +100,14 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                             .text_sm()
                             .mono()
                             .muted()
-                            .tabular_nums(true)
-                            .w(64.0);
+                            .tabular_nums(true);
                         ui.text(line.level.label())
                             .text_sm()
                             .mono()
                             .font_medium()
                             .text_color(level_color)
-                            .w(44.0);
-                        ui.text(&line.message).text_sm().truncate();
+                            .w(3.5 * t.font_size_sm);
+                        ui.text(&line.message).text_sm().w_fill().truncate();
                     });
             });
         });
