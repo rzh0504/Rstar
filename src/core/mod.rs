@@ -2749,8 +2749,11 @@ fn apply_profile_yaml_locked(
     let path_text = shared.paths.core_config().to_string_lossy().replace('\\', "/");
     let body = serde_json::json!({ "path": path_text }).to_string();
     shared.api.put_configs(&body)?;
-    if rt.tun {
-        let _ = set_tun_enabled(shared, true);
+    if rt.tun && let Err(message) = set_tun_enabled(shared, true) {
+        shared.emit(Event::Toast {
+            message,
+            kind: NoticeKind::Warning,
+        });
     }
     Ok(())
 }
