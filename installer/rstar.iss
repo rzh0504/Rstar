@@ -1,6 +1,6 @@
 ; AppVersion 由 CI 通过 /DAppVersion 传入（取自 Cargo.toml），本地编译时默认如下
 #ifndef AppVersion
-  #define AppVersion "0.1.3"
+  #define AppVersion "0.1.4"
 #endif
 #ifndef RstarDir
   #define RstarDir "..\target\release"
