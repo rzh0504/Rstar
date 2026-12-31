@@ -149,19 +149,13 @@ pub struct Profile {
     pub updated_secs: u64,
     pub nodes: u32,
     pub used_bytes: u64,
-    pub total_bytes: u64,
+    pub total_bytes: Option<u64>,
     pub has_usage: bool,
     pub interval_hours: u32,
     pub active: bool,
     pub updating: bool,
     pub has_override: bool,
     pub has_script: bool,
-}
-
-impl Profile {
-    pub fn unlimited(&self) -> bool {
-        self.total_bytes == 0
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

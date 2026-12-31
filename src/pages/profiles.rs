@@ -129,17 +129,18 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         .text_size(17.0)
                                         .truncate();
                                     ui.spacer();
-                                    if !profile.url.is_empty()
-                                        && ui
-                                            .button("")
-                                            .icon(IconName::Refresh)
-                                            .icon_only()
-                                            .small()
-                                            .ghost()
-                                            .tooltip("更新订阅")
-                                            .aria_label("更新订阅")
-                                            .loading(updating)
-                                            .clicked()
+                                    if profile.url.is_empty() {
+                                        widgets::tag(ui, "本地配置", widgets::TagTone::Neutral);
+                                    } else if ui
+                                        .button("")
+                                        .icon(IconName::Refresh)
+                                        .icon_only()
+                                        .small()
+                                        .ghost()
+                                        .tooltip("更新订阅")
+                                        .aria_label("更新订阅")
+                                        .loading(updating)
+                                        .clicked()
                                     {
                                         action = Some(ProfileAction::Update(profile.id));
                                     }
@@ -156,38 +157,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                                         .text_sm()
                                         .muted();
                                 });
-                                ui.column().w_fill().gap(5.0).children(|ui| {
-                                    ui.row().w_fill().justify_between().children(|ui| {
-                                        if profile.has_usage {
-                                            ui.text(format!(
-                                                "已用 {}",
-                                                fmt_quota(profile.used_bytes)
-                                            ))
-                                            .text_sm()
-                                            .muted();
-                                        } else {
-                                            ui.spacer();
-                                        }
-                                        if !profile.has_usage || profile.unlimited() {
-                                            ui.text("不限流量").text_sm().muted();
-                                        } else {
-                                            ui.text(format!(
-                                                "共 {}",
-                                                fmt_quota(profile.total_bytes)
-                                            ))
-                                            .text_sm()
-                                            .muted();
-                                        }
-                                    });
-                                    if profile.has_usage && !profile.unlimited() {
-                                        let fraction = (profile.used_bytes as f64
-                                            / profile.total_bytes as f64)
-                                            .clamp(0.0, 1.0);
-                                        ui.progress(fraction).aria_label("流量使用");
-                                    } else {
-                                        ui.container(cpui::Style::row().w_fill().h(6.0));
-                                    }
-                                });
+                                profile_usage(ui, profile);
                             },
                         ).1;
                         if !active && card.hovered() {
@@ -356,6 +326,35 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
             app.core.move_profile(id, target, after);
         }
     }
+}
+
+fn profile_usage(ui: &mut Ui<'_>, profile: &crate::model::Profile) {
+    if profile.url.is_empty() || (!profile.has_usage && profile.total_bytes.is_none()) {
+        return;
+    }
+    ui.column().w_fill().gap(5.0).children(|ui| {
+        ui.row().w_fill().justify_between().children(|ui| {
+            if profile.has_usage {
+                ui.text(format!("已用 {}", fmt_quota(profile.used_bytes)))
+                    .text_sm()
+                    .muted();
+            }
+            if let Some(total) = profile.total_bytes {
+                let label = if total == 0 {
+                    "不限流量".to_string()
+                } else {
+                    format!("共 {}", fmt_quota(total))
+                };
+                ui.text(label).text_sm().muted();
+            }
+        });
+        if profile.has_usage
+            && let Some(total) = profile.total_bytes.filter(|&n| n > 0)
+        {
+            let fraction = (profile.used_bytes as f64 / total as f64).min(1.0);
+            ui.progress(fraction).aria_label("流量使用");
+        }
+    });
 }
 
 pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {

@@ -166,7 +166,7 @@ struct ProfileUpdate {
     updated_secs: u64,
     nodes: u32,
     used_bytes: u64,
-    total_bytes: u64,
+    total_bytes: Option<u64>,
     has_usage: bool,
     interval_hours: Option<u32>,
     apply_error: Option<String>,

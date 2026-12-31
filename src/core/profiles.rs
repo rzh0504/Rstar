@@ -127,7 +127,7 @@ pub fn ensure_loaded(paths: &Paths) -> Vec<Profile> {
             updated_secs: now_unix(),
             nodes: 0,
             used_bytes: 0,
-            total_bytes: 0,
+            total_bytes: None,
             has_usage: false,
             interval_hours: 0,
             active: true,
@@ -167,11 +167,14 @@ fn read_meta(paths: &Paths) -> Vec<Profile> {
             continue;
         }
         let used_bytes = item.get("used_bytes").and_then(Value::as_u64).unwrap_or(0);
-        let total_bytes = item.get("total_bytes").and_then(Value::as_u64).unwrap_or(0);
+        // Older metadata used zero for both missing and unlimited quotas.
+        let total_bytes = item.get("total_bytes").and_then(Value::as_u64).filter(|&n| {
+            n > 0 || item.get("unlimited").and_then(Value::as_bool) == Some(true)
+        });
         let has_usage = item
             .get("has_usage")
             .and_then(Value::as_bool)
-            .unwrap_or(used_bytes > 0 || total_bytes > 0);
+            .unwrap_or(used_bytes > 0 || total_bytes.is_some_and(|n| n > 0));
         out.push(Profile {
             id,
             name: item
@@ -214,6 +217,7 @@ pub fn save(paths: &Paths, profiles: &[Profile]) {
                 "nodes": p.nodes,
                 "used_bytes": p.used_bytes,
                 "total_bytes": p.total_bytes,
+                "unlimited": p.total_bytes == Some(0),
                 "has_usage": p.has_usage,
                 "interval_hours": p.interval_hours,
                 "active": p.active,
@@ -550,7 +554,7 @@ pub struct Download {
     pub body: String,
     pub name: Option<String>,
     pub used_bytes: u64,
-    pub total_bytes: u64,
+    pub total_bytes: Option<u64>,
     pub has_usage: bool,
     pub interval_hours: Option<u32>,
 }
@@ -784,11 +788,11 @@ fn split_curl_status(output: &[u8]) -> Result<(&[u8], String), String> {
     Ok((body, status))
 }
 
-fn parse_download_headers(text: &str) -> (Option<String>, u64, u64, bool, Option<u32>) {
+fn parse_download_headers(text: &str) -> (Option<String>, u64, Option<u64>, bool, Option<u32>) {
     let mut title: Option<String> = None;
     let mut disposition_name: Option<String> = None;
     let mut used = 0u64;
-    let mut total = 0u64;
+    let mut total = None;
     let mut has_usage = false;
     let mut interval: Option<u32> = None;
     for line in text.lines() {
@@ -799,22 +803,26 @@ fn parse_download_headers(text: &str) -> (Option<String>, u64, u64, bool, Option
         let value = value.trim();
         match key.as_str() {
             "subscription-userinfo" => {
-                has_usage = true;
-                let mut upload = 0u64;
-                let mut download_bytes = 0u64;
+                // Only an explicit total=0 means unlimited. The header can omit total.
+                total = None;
+                let mut upload = None;
+                let mut download_bytes = None;
                 for part in value.split(';') {
                     let Some((k, v)) = part.trim().split_once('=') else {
                         continue;
                     };
-                    let n = v.trim().parse::<u64>().unwrap_or(0);
+                    let Ok(n) = v.trim().parse::<u64>() else {
+                        continue;
+                    };
                     match k.trim().to_ascii_lowercase().as_str() {
-                        "upload" => upload = n,
-                        "download" => download_bytes = n,
-                        "total" => total = n,
+                        "upload" => upload = Some(n),
+                        "download" => download_bytes = Some(n),
+                        "total" => total = Some(n),
                         _ => {}
                     }
                 }
-                used = upload.saturating_add(download_bytes);
+                has_usage = upload.is_some() || download_bytes.is_some();
+                used = upload.unwrap_or(0).saturating_add(download_bytes.unwrap_or(0));
             }
             "profile-update-interval" => {
                 if let Ok(hours) = value.parse::<f64>()
@@ -966,7 +974,7 @@ mod tests {
             updated_secs: 0,
             nodes: 0,
             used_bytes: 0,
-            total_bytes: 0,
+            total_bytes: None,
             has_usage: false,
             interval_hours: 0,
             active: false,
@@ -1189,11 +1197,19 @@ mod tests {
         );
         assert_eq!(
             parse_download_headers(headers),
-            (Some("测试订阅".into()), 300, 1000, true, None)
+            (Some("测试订阅".into()), 300, Some(1000), true, None)
         );
         assert_eq!(
             parse_download_headers("HTTP/1.1 200 OK\r\n\r\n"),
-            (None, 0, 0, false, None)
+            (None, 0, None, false, None)
+        );
+        assert_eq!(
+            parse_download_headers("subscription-userinfo: download=20"),
+            (None, 20, None, true, None)
+        );
+        assert_eq!(
+            parse_download_headers("subscription-userinfo: download=20; total=0"),
+            (None, 20, Some(0), true, None)
         );
     }
 
@@ -1236,7 +1252,7 @@ mod tests {
         assert_eq!(dl.name.as_deref(), Some("test.yaml"));
         assert_eq!(
             (dl.used_bytes, dl.total_bytes, dl.has_usage),
-            (300, 1000, true)
+            (300, Some(1000), true)
         );
         assert_eq!(dl.interval_hours, Some(6));
         for result in [fetch(64, 1024), fetch(1024, 16)] {
