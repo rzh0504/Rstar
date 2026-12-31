@@ -19,6 +19,7 @@ use crate::update::UpdateInfo;
 use crate::widgets;
 use crate::winutil;
 
+const PREFS_DEBOUNCE: Duration = Duration::from_millis(500);
 const ROOT_TOP_PAD: f32 = 6.0;
 const TITLEBAR_HEIGHT: f32 = 40.0;
 const ISLAND_MARGIN: f32 = 6.0;
@@ -292,7 +293,9 @@ pub struct Rstar {
     font_rx: Option<Receiver<Vec<String>>>,
     font_requested: bool,
     last_saved: u64,
+    pending_prefs: Option<(u64, Instant)>,
     prefs_retry_at: Option<Instant>,
+    settings_wake_at: Option<Instant>,
     sys_proxy: SystemProxy,
     tray: Option<Tray>,
     tray_started: bool,
@@ -332,7 +335,9 @@ impl Rstar {
             font_rx: None,
             font_requested: false,
             last_saved: 0,
+            pending_prefs: None,
             prefs_retry_at: None,
+            settings_wake_at: None,
             sys_proxy,
             tray: None,
             tray_started: false,
@@ -369,23 +374,38 @@ impl Rstar {
         }
     }
 
-    fn commit_all_pending_settings(&mut self) {
-        if let Some((port, _)) = self.settings_ui.pending_port.take() {
-            self.core.set_mixed_port(port);
+    // Hidden and minimized windows do not paint. A single app wake can service
+    // all pending edits, even when typing moves their deadlines further out.
+    fn wake_for_settings(&mut self, deadline: Instant) {
+        let now = Instant::now();
+        if self
+            .settings_wake_at
+            .is_some_and(|at| now < at && at <= deadline)
+        {
+            return;
         }
-        if let Some((limit, _)) = self.settings_ui.pending_memory_limit.take() {
-            self.commit_memory_limit(limit);
+        let Some(waker) = self.app_waker.clone() else {
+            return;
+        };
+        if std::thread::Builder::new()
+            .spawn(move || {
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                waker.wake();
+            })
+            .is_ok()
+        {
+            self.settings_wake_at = Some(deadline);
         }
     }
 
-    pub fn flush_pending_settings(&mut self, force: bool, ui: &mut Ui<'_>) {
+    fn flush_pending_settings(&mut self, force: bool) {
         let now = Instant::now();
         if let Some((port, deadline)) = self.settings_ui.pending_port {
             if force || now >= deadline {
                 self.settings_ui.pending_port = None;
                 self.core.set_mixed_port(port);
             } else {
-                ui.request_repaint_after(deadline.saturating_duration_since(now));
+                self.wake_for_settings(deadline);
             }
         }
         if let Some((limit, deadline)) = self.settings_ui.pending_memory_limit {
@@ -393,24 +413,8 @@ impl Rstar {
                 self.settings_ui.pending_memory_limit = None;
                 self.commit_memory_limit(limit);
             } else {
-                ui.request_repaint_after(deadline.saturating_duration_since(now));
+                self.wake_for_settings(deadline);
             }
-        }
-    }
-
-    fn flush_due_pending_settings(&mut self) {
-        let now = Instant::now();
-        if let Some((port, deadline)) = self.settings_ui.pending_port
-            && now >= deadline
-        {
-            self.settings_ui.pending_port = None;
-            self.core.set_mixed_port(port);
-        }
-        if let Some((limit, deadline)) = self.settings_ui.pending_memory_limit
-            && now >= deadline
-        {
-            self.settings_ui.pending_memory_limit = None;
-            self.commit_memory_limit(limit);
         }
     }
 
@@ -496,25 +500,42 @@ impl Rstar {
         }
     }
 
-    pub fn persist_prefs(&mut self) {
+    fn persist_prefs(&mut self, force: bool) {
         let hash = store::fingerprint(self);
         if hash == self.last_saved {
+            self.pending_prefs = None;
             self.prefs_retry_at = None;
             return;
         }
-        if self.prefs_retry_at.is_some_and(|at| Instant::now() < at) {
-            return;
+        let now = Instant::now();
+        if !force {
+            let deadline = match self.pending_prefs {
+                Some((pending, at)) if pending == hash => at,
+                _ => now + PREFS_DEBOUNCE,
+            };
+            let deadline = self.prefs_retry_at.map_or(deadline, |at| at.max(deadline));
+            if now < deadline {
+                self.pending_prefs = Some((hash, deadline));
+                self.wake_for_settings(deadline);
+                return;
+            }
         }
         match store::save(&store::serialize(self)) {
             Ok(()) => {
                 self.last_saved = hash;
+                self.pending_prefs = None;
                 self.prefs_retry_at = None;
             }
             Err(error) => {
                 if self.prefs_retry_at.is_none() {
                     self.notify_error(format!("设置未保存，将自动重试。{error}"));
                 }
-                self.prefs_retry_at = Some(Instant::now() + Duration::from_secs(5));
+                let retry = Instant::now() + Duration::from_secs(5);
+                self.pending_prefs = Some((hash, retry));
+                self.prefs_retry_at = Some(retry);
+                if !self.shutdown_done {
+                    self.wake_for_settings(retry);
+                }
             }
         }
     }
@@ -570,7 +591,7 @@ impl Rstar {
         {
             editor.error = Some("内核已重启，请重新保存".into());
         }
-        self.commit_all_pending_settings();
+        self.flush_pending_settings(true);
         self.sys_proxy.restore();
         self.start_core();
     }
@@ -579,11 +600,21 @@ impl Rstar {
         if self.shutdown_done {
             return;
         }
-        self.prefs_retry_at = None;
-        self.persist_prefs();
         self.shutdown_done = true;
+        self.drain_core();
+        // Keep an unconfirmed edit for the next launch only, after releasing the proxy.
+        let port = self
+            .settings_ui
+            .pending_port
+            .take()
+            .map_or_else(|| self.core.requested_mixed_port(), |(port, _)| port);
+        if let Some((limit, _)) = self.settings_ui.pending_memory_limit.take() {
+            self.settings.memory_limit = limit;
+        }
         self.sys_proxy.restore();
         self.core.shutdown();
+        self.core.status.mixed_port = port;
+        self.persist_prefs(true);
     }
 
     pub fn check_update(&mut self, waker: Waker) {
@@ -993,18 +1024,15 @@ impl App for Rstar {
             }
         }
 
-        self.flush_pending_settings(self.page != Page::Settings, ui);
+        self.flush_pending_settings(self.page != Page::Settings);
 
         if let Err(message) = self.sync_system_proxy() {
             self.notify_error(message);
         }
 
         self.drain_core();
-        self.persist_prefs();
+        self.persist_prefs(false);
         self.show_notices(ui);
-        if let Some(at) = self.prefs_retry_at {
-            ui.request_repaint_after(at.saturating_duration_since(Instant::now()));
-        }
     }
 
     fn close_requested(&mut self, window: Window) -> bool {
@@ -1021,9 +1049,9 @@ impl App for Rstar {
             self.editor = None;
             return true;
         }
-        self.commit_all_pending_settings();
-        self.persist_prefs();
         if self.settings.close_to_tray && self.tray.is_some() {
+            self.flush_pending_settings(true);
+            self.persist_prefs(true);
             self.pending_hide = true;
             if let Some(waker) = &self.app_waker {
                 waker.wake();
@@ -1059,10 +1087,7 @@ impl App for Rstar {
         }
         self.drain_core();
         self.poll_update();
-        self.flush_due_pending_settings();
-        if self.prefs_retry_at.is_some_and(|at| Instant::now() >= at) {
-            self.persist_prefs();
-        }
+        self.flush_pending_settings(false);
         if let Err(message) = self.sync_system_proxy() {
             self.push_notice(message, NoticeKind::Error);
         }
@@ -1071,7 +1096,7 @@ impl App for Rstar {
         while let Some(action) = self.tray.as_ref().and_then(Tray::try_recv) {
             match action {
                 TrayAction::Toggle => {
-                    self.commit_all_pending_settings();
+                    self.flush_pending_settings(true);
                     if app.is_window_visible(Window::MAIN)
                         && !app.is_window_minimized(Window::MAIN)
                     {
@@ -1082,21 +1107,14 @@ impl App for Rstar {
                         poll_active = true;
                     }
                 }
-                TrayAction::Quit => {
-                    self.commit_all_pending_settings();
-                    self.persist_prefs();
+                TrayAction::Quit | TrayAction::SystemShutdown => {
                     self.shutdown_services();
                     app.quit();
+                    return;
                 }
                 TrayAction::HotkeyFailed => {
                     self.hotkey_failed = true;
                     self.notify_warning("全局快捷键注册失败，可能已被其他程序占用");
-                }
-                TrayAction::SystemShutdown => {
-                    self.commit_all_pending_settings();
-                    self.persist_prefs();
-                    self.shutdown_services();
-                    app.quit();
                 }
             }
         }
@@ -1108,6 +1126,13 @@ impl App for Rstar {
         if app.windows().is_empty() {
             self.shutdown_services();
             app.quit();
+        } else if !self.shutdown_done
+            && (!poll_active
+                || self
+                    .pending_prefs
+                    .is_some_and(|(_, at)| Instant::now() >= at))
+        {
+            self.persist_prefs(false);
         }
     }
 }

@@ -136,18 +136,10 @@ fn mode_card(app: &mut Rstar, ui: &mut Ui<'_>) {
         ui.text(description).text_sm().muted();
         ui.separator();
 
-        let mut system_proxy = app.core.status.system_proxy;
-        let mut sys_changed = false;
         switch_line(ui, "系统代理", |ui| {
-            sys_changed = ui
-                .switch(&mut system_proxy, "")
-                .aria_label("系统代理")
-                .changed();
+            ui.switch(&mut app.core.status.system_proxy, "")
+                .aria_label("系统代理");
         });
-        if sys_changed {
-            app.core.status.system_proxy = system_proxy;
-            app.persist_prefs();
-        }
 
         let mut tun = app.core.status.tun;
         let mut tun_changed = false;
@@ -156,7 +148,6 @@ fn mode_card(app: &mut Rstar, ui: &mut Ui<'_>) {
         });
         if tun_changed {
             app.core.set_tun(tun);
-            app.persist_prefs();
         }
     });
 }

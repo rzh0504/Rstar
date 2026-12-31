@@ -39,7 +39,6 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                         });
                     if changed {
                         ui.set_appearance(app.appearance);
-                        app.persist_prefs();
                     }
                 });
                 widgets::row_divider(ui);
@@ -120,9 +119,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                 }
                 widgets::row_divider(ui);
                 // Applied/restored by the shell at the end of the frame.
-                if switch_row(ui, &mut app.core.status.system_proxy, "系统代理", None) {
-                    app.persist_prefs();
-                }
+                switch_row(ui, &mut app.core.status.system_proxy, "系统代理", None);
                 widgets::row_divider(ui);
                 widgets::setting_row(
                     ui,
@@ -155,17 +152,14 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     Some("接管全部流量，需要管理员权限"),
                 ) {
                     app.core.set_tun(app.core.status.tun);
-                    app.persist_prefs();
                 }
                 widgets::row_divider(ui);
-                if switch_row(
+                switch_row(
                     ui,
                     &mut app.settings.proxy_guard,
                     "系统代理守护",
                     Some("系统代理开启时每 30 秒检查设置是否被其它程序改写并自动恢复"),
-                ) {
-                    app.persist_prefs();
-                }
+                );
                 widgets::row_divider(ui);
                 switch_row(
                     ui,
@@ -640,11 +634,7 @@ pub fn dialogs(app: &mut Rstar, ui: &mut Ui<'_>) {
             });
         });
         if save {
-            let normalized = crate::sysproxy::normalize_bypass(&draft);
-            if normalized != app.settings.proxy_bypass {
-                app.settings.proxy_bypass = normalized;
-                app.persist_prefs();
-            }
+            app.settings.proxy_bypass = crate::sysproxy::normalize_bypass(&draft);
             ui.close_dialog("proxy_bypass");
         } else if cancel || ui.dialog_dismissed("proxy_bypass") {
             ui.close_dialog("proxy_bypass");
@@ -699,7 +689,6 @@ fn scheme_block(ui: &mut Ui<'_>, app: &mut Rstar, dark: bool, accent_line: Color
         }
         let (light, dark_theme) = app.themes();
         ui.set_themes(light, dark_theme);
-        app.persist_prefs();
     }
 }
 
