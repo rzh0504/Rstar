@@ -70,6 +70,7 @@ struct Shared {
     _job: Option<crate::winutil::KillOnClose>,
     config_lock: Mutex<()>,
     removed: Mutex<HashSet<u64>>,
+    profile_urls: Mutex<HashMap<u64, String>>,
     poll_active: Arc<AtomicBool>,
     traffic_up_bytes: AtomicU64,
     traffic_down_bytes: AtomicU64,
@@ -117,6 +118,20 @@ impl Shared {
             .map(|guard| guard.contains(&id))
             .unwrap_or(false)
     }
+
+    fn lock_urls(&self) -> std::sync::MutexGuard<'_, HashMap<u64, String>> {
+        self.profile_urls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn set_profile_url(&self, id: u64, url: &str) {
+        self.lock_urls().insert(id, url.to_string());
+    }
+
+    fn url_matches(&self, id: u64, url: &str) -> bool {
+        self.lock_urls().get(&id).is_some_and(|current| current == url)
+    }
 }
 
 struct ConfigView {
@@ -134,8 +149,10 @@ struct ProfileUpdate {
     has_usage: bool,
     interval_hours: Option<u32>,
     apply_error: Option<String>,
+    stale: bool,
 }
 
+#[derive(Default)]
 struct Downloaded {
     updated_secs: u64,
     nodes: u32,
@@ -145,6 +162,7 @@ struct Downloaded {
     interval_hours: Option<u32>,
     title: Option<String>,
     apply_error: Option<String>,
+    stale: bool,
 }
 
 enum Event {
@@ -454,6 +472,9 @@ impl Core {
                     _job: job,
                     config_lock: Mutex::new(()),
                     removed: Mutex::new(HashSet::new()),
+                    profile_urls: Mutex::new(
+                        self.profiles.iter().map(|p| (p.id, p.url.clone())).collect(),
+                    ),
                     poll_active: self.poll_active.clone(),
                     traffic_up_bytes: AtomicU64::new(0),
                     traffic_down_bytes: AtomicU64::new(0),
@@ -701,6 +722,15 @@ impl Core {
                     }
                     match result {
                         Ok(upd) => {
+                            if upd.stale {
+                                if let Some(profile) =
+                                    self.profiles.iter_mut().find(|p| p.id == id)
+                                {
+                                    profile.updating = false;
+                                    profiles_dirty = true;
+                                }
+                                continue;
+                            }
                             if let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) {
                                 profile.updating = false;
                                 profile.updated_secs = upd.updated_secs;
@@ -1157,6 +1187,7 @@ impl Core {
         let id = self.next_id;
         self.next_id += 1;
         shared.unmark_removed(id);
+        shared.set_profile_url(id, &url);
         let provided = name.trim().to_string();
         let keep_name = !provided.is_empty();
         let provisional = if keep_name {
@@ -1192,6 +1223,7 @@ impl Core {
                         has_usage: d.has_usage,
                         interval_hours: Some(d.interval_hours.unwrap_or(24)),
                         apply_error: d.apply_error,
+                        stale: d.stale,
                     },
                     name_override,
                 )
@@ -1272,6 +1304,7 @@ impl Core {
                     has_usage: false,
                     interval_hours: Some(0),
                     apply_error: None,
+                    stale: false,
                 })
             })();
             shared.emit(Event::ProfileUpdated {
@@ -1314,6 +1347,7 @@ impl Core {
                 has_usage: d.has_usage,
                 interval_hours: d.interval_hours,
                 apply_error: d.apply_error,
+                stale: d.stale,
             });
             shared.emit(Event::ProfileUpdated {
                 id,
@@ -1356,6 +1390,7 @@ impl Core {
                         has_usage: d.has_usage,
                         interval_hours: d.interval_hours,
                         apply_error: d.apply_error,
+                        stale: d.stale,
                     });
                 shared.emit(Event::ProfileUpdated {
                     id,
@@ -1434,9 +1469,13 @@ impl Core {
         if !url.is_empty() && !(url.starts_with("http://") || url.starts_with("https://")) {
             return Err("订阅链接需以 http:// 或 https:// 开头".into());
         }
-        let Some(profile) = self.profiles.iter_mut().find(|p| p.id == id) else {
+        let Some(pos) = self.profiles.iter().position(|p| p.id == id) else {
             return Err("订阅不存在".into());
         };
+        if let Some(shared) = &self.shared {
+            shared.set_profile_url(id, url);
+        }
+        let profile = &mut self.profiles[pos];
         profile.name = name.to_string();
         profile.url = url.to_string();
         profile.interval_hours = interval_hours;
@@ -1488,7 +1527,7 @@ impl Core {
             })();
             match result {
                 Ok(nodes) => {
-                    match apply_profile_if_active(&shared, id, &content) {
+                    match apply_profile_if_active(&shared, id, &content, None) {
                         Some(Ok(())) => refresh_now(&shared),
                         Some(Err(e)) => shared.emit(Event::Toast {
                             message: format!("配置已保存，但应用失败：{e}"),
@@ -2658,9 +2697,17 @@ fn apply_profile_yaml(shared: &Shared, yaml: &str) -> Result<(), String> {
     apply_profile_yaml_locked(shared, None, yaml)
 }
 
-fn apply_profile_if_active(shared: &Shared, id: u64, yaml: &str) -> Option<Result<(), String>> {
+fn apply_profile_if_active(
+    shared: &Shared,
+    id: u64,
+    yaml: &str,
+    expected_url: Option<&str>,
+) -> Option<Result<(), String>> {
     let _guard = lock_config(shared);
-    if shared.is_removed(id) || shared.runtime().active_id != id {
+    if shared.is_removed(id)
+        || expected_url.is_some_and(|url| !shared.url_matches(id, url))
+        || shared.runtime().active_id != id
+    {
         return None;
     }
     Some(apply_profile_yaml_locked(shared, Some(id), yaml))
@@ -2739,15 +2786,27 @@ fn download_into_profile(
     let valid = profiles::validate_profile(&shared.bin, &pending);
     let _ = fs::remove_file(&pending);
     valid?;
-    if shared.is_removed(id) {
-        return Err("订阅已删除".into());
-    }
     let file = shared.paths.profile_file(id);
-    crate::store::write_atomic(&file, &dl.body).map_err(|e| format!("保存订阅文件失败：{e}"))?;
+    let committed = {
+        let urls = shared.lock_urls();
+        if shared.is_removed(id) || urls.get(&id).is_none_or(|current| current != url) {
+            false
+        } else {
+            crate::store::write_atomic(&file, &dl.body)
+                .map_err(|e| format!("保存订阅文件失败：{e}"))?;
+            true
+        }
+    };
+    if !committed {
+        return Ok(Downloaded {
+            stale: true,
+            ..Default::default()
+        });
+    }
     let mut apply_error = None;
     let mut applied = false;
     if apply_if_active {
-        match apply_profile_if_active(shared, id, &dl.body) {
+        match apply_profile_if_active(shared, id, &dl.body, Some(url)) {
             Some(Ok(())) => applied = true,
             Some(Err(e)) => apply_error = Some(e),
             None => {}
@@ -2765,6 +2824,7 @@ fn download_into_profile(
         interval_hours: dl.interval_hours,
         title: dl.name,
         apply_error,
+        stale: false,
     })
 }
 
