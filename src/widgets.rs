@@ -1,8 +1,8 @@
 //! Reusable custom widgets and small drawing helpers built on `ui.canvas`.
 
 use cpui::{
-    Color, ColorStop, CursorIcon, FillRule, Font, FontWeight, GradientShape, IconName, Motion,
-    Painter, Path, Rect, Response, Sizing, StrokeStyle, Style, Theme, Ui, Widget,
+    Color, CursorIcon, Font, FontWeight, IconName, Motion, Painter, Path, Rect, Response, Sizing,
+    StrokeStyle, Style, Theme, Ui, Widget,
 };
 
 use crate::model::Delay;
@@ -191,47 +191,6 @@ pub fn setting_row(
         });
         ui.row().gap(8.0).items_center().children(control);
     });
-}
-
-fn star_path(cx: f32, cy: f32, r: f32) -> Path {
-    let k = r * 0.17;
-    let mut path = Path::new();
-    path.move_to(cx, cy - r);
-    path.quad_to(cx + k, cy - k, cx + r, cy);
-    path.quad_to(cx + k, cy + k, cx, cy + r);
-    path.quad_to(cx - k, cy + k, cx - r, cy);
-    path.quad_to(cx - k, cy - k, cx, cy - r);
-    path.close();
-    path
-}
-
-/// The Rstar mark: an indigo tile with a white sparkle.
-pub struct BrandMark {
-    pub size: f32,
-}
-
-impl Widget for BrandMark {
-    fn show(self, ui: &mut Ui<'_>) -> Response {
-        ui.canvas(self.size, self.size).paint(|p| {
-            let s = self.size;
-            let stops = [
-                ColorStop::new(Color::hex(0x6a6cf7), 0.0),
-                ColorStop::new(Color::hex(0x4036cc), 1.0),
-            ];
-            p.fill_gradient(
-                Rect::new(0.0, 0.0, s, s),
-                s * 0.27,
-                GradientShape::Linear(155.0),
-                &stops,
-            );
-            p.fill_path(&star_path(s * 0.5, s * 0.48, s * 0.30), FillRule::NonZero, Color::hex(0xffffff));
-            p.fill_path(
-                &star_path(s * 0.74, s * 0.72, s * 0.115),
-                FillRule::NonZero,
-                Color::hex(0xffffff).alpha(0.95),
-            );
-        })
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

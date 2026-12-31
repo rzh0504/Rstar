@@ -519,7 +519,7 @@ pub fn show(app: &mut Rstar, ui: &mut Ui<'_>) {
                     .gap(12.0)
                     .items_center()
                     .children(|ui| {
-                        ui.add(widgets::BrandMark { size: 36.0 });
+                        ui.image(&crate::icon::APP_ICON).size(36.0, 36.0);
                         ui.column().gap(2.0).children(|ui| {
                             ui.text("Rstar").font_semibold().text_size(15.0);
                             ui.text(format!("{} · Concord 内核", env!("CARGO_PKG_VERSION")))

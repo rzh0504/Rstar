@@ -735,7 +735,7 @@ impl Rstar {
                     .gap(8.0)
                     .items_center()
                     .children(|ui| {
-                        ui.add(widgets::BrandMark { size: 18.0 });
+                        ui.image(&crate::icon::APP_ICON).size(18.0, 18.0);
                         let t = ui.theme();
                         ui.text("Rstar")
                             .font_semibold()

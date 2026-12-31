@@ -14,7 +14,7 @@ fn options() -> Options {
         .min_size(620.0, 420.0)
         .decorations(false)
         .centered()
-        .icon(crate::icon::app_icon())
+        .icon(crate::icon::APP_ICON.clone())
 }
 
 pub fn open_window(ui: &mut Ui<'_>) {

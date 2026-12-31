@@ -1,6 +1,6 @@
 //! App icon: black rounded tile with a white italic R and a star at the top right.
 
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use cpui::Bitmap;
 
@@ -50,9 +50,9 @@ fn render_rgba(size: usize) -> Vec<u8> {
     out
 }
 
-pub fn app_icon() -> Bitmap {
+pub static APP_ICON: LazyLock<Bitmap> = LazyLock::new(|| {
     Bitmap::from_rgba(SIZE as u32, SIZE as u32, render_rgba(SIZE)).expect("icon is 128 x 128")
-}
+});
 
 /// The icon as RGBA pixels at `size` (128 or an exact divisor of 128), for the tray icon.
 pub fn app_icon_rgba(size: usize) -> Vec<u8> {

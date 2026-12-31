@@ -47,7 +47,7 @@ fn main() -> Result<(), cpui::Error> {
         .decorations(false)
         .visible(show)
         .appearance(state.appearance)
-        .icon(icon::app_icon())
+        .icon(icon::APP_ICON.clone())
         .themes(light, dark)
         .fonts(fonts);
     cpui::run(options, state)
