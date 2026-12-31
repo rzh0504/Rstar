@@ -345,12 +345,12 @@ pub fn load(app: &mut Rstar) {
     }
 }
 
-pub fn save(text: &str) {
+pub fn save(text: &str) -> Result<(), String> {
     let path = config_path();
     if let Some(dir) = path.parent() {
-        let _ = fs::create_dir_all(dir);
+        fs::create_dir_all(dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
     }
-    let _ = write_atomic(&path, text);
+    write_atomic(&path, text)
 }
 
 static SEQ: AtomicU64 = AtomicU64::new(0);

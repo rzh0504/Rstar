@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cpui::{
     App, AppControl, Appearance, Color, Edges, FontSpec, IconName, Motion, Sort, Style, Theme,
@@ -292,6 +292,7 @@ pub struct Rstar {
     font_rx: Option<Receiver<Vec<String>>>,
     font_requested: bool,
     last_saved: u64,
+    prefs_retry_at: Option<Instant>,
     sys_proxy: SystemProxy,
     tray: Option<Tray>,
     tray_started: bool,
@@ -331,6 +332,7 @@ impl Rstar {
             font_rx: None,
             font_requested: false,
             last_saved: 0,
+            prefs_retry_at: None,
             sys_proxy,
             tray: None,
             tray_started: false,
@@ -496,10 +498,24 @@ impl Rstar {
 
     pub fn persist_prefs(&mut self) {
         let hash = store::fingerprint(self);
-        if hash != self.last_saved {
-            let snapshot = store::serialize(self);
-            store::save(&snapshot);
-            self.last_saved = hash;
+        if hash == self.last_saved {
+            self.prefs_retry_at = None;
+            return;
+        }
+        if self.prefs_retry_at.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        match store::save(&store::serialize(self)) {
+            Ok(()) => {
+                self.last_saved = hash;
+                self.prefs_retry_at = None;
+            }
+            Err(error) => {
+                if self.prefs_retry_at.is_none() {
+                    self.notify_error(format!("设置未保存，将自动重试。{error}"));
+                }
+                self.prefs_retry_at = Some(Instant::now() + Duration::from_secs(5));
+            }
         }
     }
 
@@ -563,6 +579,7 @@ impl Rstar {
         if self.shutdown_done {
             return;
         }
+        self.prefs_retry_at = None;
         self.persist_prefs();
         self.shutdown_done = true;
         self.sys_proxy.restore();
@@ -983,8 +1000,11 @@ impl App for Rstar {
         }
 
         self.drain_core();
-        self.show_notices(ui);
         self.persist_prefs();
+        self.show_notices(ui);
+        if let Some(at) = self.prefs_retry_at {
+            ui.request_repaint_after(at.saturating_duration_since(Instant::now()));
+        }
     }
 
     fn close_requested(&mut self, window: Window) -> bool {
@@ -1040,6 +1060,9 @@ impl App for Rstar {
         self.drain_core();
         self.poll_update();
         self.flush_due_pending_settings();
+        if self.prefs_retry_at.is_some_and(|at| Instant::now() >= at) {
+            self.persist_prefs();
+        }
         if let Err(message) = self.sync_system_proxy() {
             self.push_notice(message, NoticeKind::Error);
         }
