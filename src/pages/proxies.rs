@@ -38,7 +38,7 @@ fn resolved_delay(
     group_delay(groups, &node.name, testing_nodes, depth).unwrap_or(own)
 }
 
-fn group_delay(
+pub(super) fn group_delay(
     groups: &[ProxyGroup],
     name: &str,
     testing_nodes: &HashSet<String>,
@@ -128,7 +128,7 @@ fn current_name(group: &ProxyGroup) -> Option<&str> {
     }
 }
 
-fn current_index(group: &ProxyGroup) -> Option<usize> {
+pub(super) fn current_index(group: &ProxyGroup) -> Option<usize> {
     match group.kind {
         GroupKind::Selector | GroupKind::Fallback => Some(group.selected),
         GroupKind::UrlTest => {

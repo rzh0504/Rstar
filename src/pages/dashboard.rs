@@ -1,7 +1,11 @@
-use cpui::Ui;
+use std::collections::HashSet;
+
+use cpui::{IconName, Ui};
+
+use super::proxies;
 
 use crate::app::{Page, Rstar};
-use crate::model::{GroupKind, Mode, fmt_traffic};
+use crate::model::{Delay, Mode, ProxyGroup, fmt_traffic};
 use crate::widgets;
 
 const MODES: [(Mode, &str); 3] = [
@@ -165,6 +169,7 @@ fn switch_line(ui: &mut Ui<'_>, title: &str, control: impl FnOnce(&mut Ui<'_>)) 
 }
 
 fn node_card(app: &mut Rstar, ui: &mut Ui<'_>) {
+    let mode = app.core.status.mode;
     let t = ui.theme();
     widgets::card_flat(ui, None, |ui| {
         ui.row()
@@ -172,52 +177,109 @@ fn node_card(app: &mut Rstar, ui: &mut Ui<'_>) {
             .items_center()
             .justify_between()
             .children(|ui| {
-                ui.text("当前节点").font_semibold().text_size(15.0);
+                let title = match mode {
+                    Mode::Direct => "当前出口",
+                    Mode::Global => "全局节点",
+                    Mode::Rule => "规则分组",
+                };
+                ui.text(title).font_semibold().text_size(15.0);
                 if ui.button("管理").small().link().clicked() {
                     app.page = Page::Proxies;
                 }
             });
-        if app.core.groups.is_empty() {
+        let core = &app.core;
+        if !core.status.running {
+            ui.text("内核未连接").text_sm().muted();
+            return;
+        }
+        if mode == Mode::Direct {
+            ui.row().items_center().gap(8.0).py(4.0).children(|ui| {
+                ui.icon(IconName::Globe).text_color(t.success);
+                ui.text("直连").font_medium();
+                widgets::tag(ui, "DIRECT", widgets::TagTone::Neutral);
+            });
+            return;
+        }
+        let groups = &core.groups;
+        if mode == Mode::Global {
+            if let Some(global) = groups.iter().find(|g| g.name == "GLOBAL") {
+                show_route(ui, app, global);
+            } else {
+                ui.text("暂无全局节点").text_sm().muted();
+            }
+            return;
+        }
+        if groups.is_empty() {
             ui.text("暂无代理组，导入订阅后显示").text_sm().muted();
             return;
         }
-        let mut shown = 0usize;
-        for group in app
-            .core
-            .groups
-            .iter()
-            .filter(|group| group.kind == GroupKind::Selector && group.name != "GLOBAL")
-            .take(3)
-        {
-            let Some(current) = group.current() else {
-                continue;
-            };
-            if shown > 0 {
+        // Build the target set only when the rule list changes.
+        let visible = ui.local_mut(
+            ("dashboard-targets", core.rules_version),
+            || {
+                core.rules
+                    .iter()
+                    .map(|rule| rule.target.clone())
+                    .collect::<HashSet<_>>()
+            },
+            |targets| {
+                groups
+                    .iter()
+                    .filter(|g| g.name != "GLOBAL" && targets.contains(&g.name))
+                    .take(3)
+                    .collect::<Vec<_>>()
+            },
+        );
+        if visible.is_empty() {
+            ui.text("暂无规则引用的代理组").text_sm().muted();
+        }
+        for (i, group) in visible.into_iter().enumerate() {
+            if i > 0 {
                 ui.separator();
             }
-            shown += 1;
-            let delay_label = current.delay.label();
-            let delay_color = widgets::delay_color(&t, current.delay);
-            ui.row()
-                .w_fill()
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .py(4.0)
-                .children(|ui| {
-                    ui.column().gap(3.0).children(|ui| {
-                        ui.text(&group.name).text_sm().muted();
-                        ui.text(&current.name).font_medium().truncate();
-                    });
-                    ui.text(delay_label)
-                        .text_sm()
-                        .font_medium()
-                        .text_color(delay_color)
-                        .tabular_nums(true);
-                });
-        }
-        if shown == 0 {
-            ui.text("暂无手动选择分组").text_sm().muted();
+            show_route(ui, app, group);
         }
     });
+}
+
+fn show_route(ui: &mut Ui<'_>, app: &Rstar, group: &ProxyGroup) {
+    let core = &app.core;
+    let mut path = vec![group.name.as_str()];
+    let mut hop = group;
+    let endpoint = loop {
+        let Some(node) = proxies::current_index(hop).and_then(|i| hop.nodes.get(i)) else {
+            break hop.kind.label();
+        };
+        if node.proto != "分组" || path.len() >= 8 || path.contains(&node.name.as_str()) {
+            break node.name.as_str();
+        }
+        let Some(next) = core.groups.iter().find(|g| g.name == node.name) else {
+            break node.name.as_str();
+        };
+        path.push(next.name.as_str());
+        hop = next;
+    };
+    let (delay, testing) = proxies::group_delay(&core.groups, &group.name, &core.testing_nodes, 0)
+        .unwrap_or((Delay::Untested, false));
+    ui.row()
+        .w_fill()
+        .items_center()
+        .gap(12.0)
+        .py(4.0)
+        .children(|ui| {
+            ui.column().w_fill().gap(3.0).children(|ui| {
+                ui.text(path.join(" → ")).text_sm().muted().truncate();
+                ui.text(endpoint).font_medium().truncate();
+            });
+            if testing {
+                ui.text("测速中…").text_sm().muted();
+            } else {
+                let color = widgets::delay_color(&ui.theme(), delay);
+                ui.text(delay.label())
+                    .text_sm()
+                    .font_medium()
+                    .text_color(color)
+                    .tabular_nums(true);
+            }
+        });
 }
