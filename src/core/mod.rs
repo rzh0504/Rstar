@@ -27,6 +27,7 @@ const TEST_URL: &str = "http://www.gstatic.com/generate_204";
 const TEST_TIMEOUT_MS: u32 = 5000;
 const MAX_CLOSED_CONNECTIONS: usize = 500;
 const DEFAULT_INTERVAL_HOURS: u32 = 24;
+const TUN_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(750);
 const BUILTIN_PROXIES: [&str; 6] = [
     "DIRECT",
     "REJECT",
@@ -1791,7 +1792,7 @@ impl Core {
             }
             let tun_active = self.status.tun || shared.runtime().tun;
             if tun_active && self.status.running {
-                let _ = set_tun_enabled(&shared, false);
+                disable_tun_before_exit(shared.api.clone(), TUN_SHUTDOWN_TIMEOUT);
             }
             let mut guard = match shared.child.lock() {
                 Ok(guard) => guard,
@@ -2921,12 +2922,31 @@ fn apply_profile_yaml_locked(
     Ok(())
 }
 
+// Keep shutdown bounded even if the API accepts a connection but never replies.
+fn disable_tun_before_exit(api: Api, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    let (tx, rx) = channel();
+    if spawn_worker(move || {
+        let _ = request_tun(&api, false, Some(deadline));
+        let _ = tx.send(());
+    }) {
+        let _ = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    }
+}
+
 fn set_tun_enabled(shared: &Shared, enable: bool) -> Result<(), String> {
+    request_tun(&shared.api, enable, None)
+}
+
+fn request_tun(api: &Api, enable: bool, deadline: Option<Instant>) -> Result<(), String> {
     let body = serde_json::json!({ "tun": { "enable": enable } }).to_string();
-    shared.api.patch_configs(&body)?;
+    api.patch_configs(&body)?;
     for _ in 0..20 {
         thread::sleep(Duration::from_millis(25));
-        if let Ok(value) = shared.api.get("/configs")
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            break;
+        }
+        if let Ok(value) = api.get("/configs")
             && value.pointer("/tun/enable").and_then(Value::as_bool) == Some(enable)
         {
             return Ok(());
@@ -2998,6 +3018,18 @@ fn download_into_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stalled_controller_cannot_block_tun_shutdown() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = Api { port: listener.local_addr().unwrap().port(), secret: String::new() };
+        // Leave the connection in the accept queue without sending a response.
+        let start = Instant::now();
+        disable_tun_before_exit(api, Duration::from_millis(80));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_ok());
+    }
 
     #[test]
     fn subscription_interval_is_only_initialized_on_import() {
