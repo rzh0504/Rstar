@@ -26,6 +26,7 @@ use crate::model::*;
 const TEST_URL: &str = "http://www.gstatic.com/generate_204";
 const TEST_TIMEOUT_MS: u32 = 5000;
 const MAX_CLOSED_CONNECTIONS: usize = 500;
+const DEFAULT_INTERVAL_HOURS: u32 = 24;
 const BUILTIN_PROXIES: [&str; 6] = [
     "DIRECT",
     "REJECT",
@@ -163,6 +164,7 @@ struct ConfigView {
     tun: bool,
 }
 
+#[derive(Default)]
 struct ProfileUpdate {
     updated_secs: u64,
     nodes: u32,
@@ -231,7 +233,7 @@ enum Event {
     },
     ProfileUpdated {
         id: u64,
-        remove_on_fail: bool,
+        is_import: bool,
         name_override: Option<String>,
         result: Result<ProfileUpdate, String>,
     },
@@ -780,7 +782,7 @@ impl Core {
                 }
                 Event::ProfileUpdated {
                     id,
-                    remove_on_fail,
+                    is_import,
                     name_override,
                     result,
                 } => {
@@ -806,7 +808,12 @@ impl Core {
                                 profile.used_bytes = upd.used_bytes;
                                 profile.total_bytes = upd.total_bytes;
                                 profile.has_usage = upd.has_usage;
-                                if let Some(hours) = upd.interval_hours {
+                                // The server suggests a default only on first import.
+                                if is_import
+                                    && !profile.url.is_empty()
+                                    && profile.interval_hours == DEFAULT_INTERVAL_HOURS
+                                    && let Some(hours) = upd.interval_hours
+                                {
                                     profile.interval_hours = hours;
                                 }
                                 if let Some(name) = name_override
@@ -823,7 +830,7 @@ impl Core {
                                         ),
                                         kind: NoticeKind::Warning,
                                     });
-                                } else if remove_on_fail {
+                                } else if is_import {
                                     notices.push(Notice {
                                         message: format!("订阅「{}」已导入", profile.name),
                                         kind: NoticeKind::Success,
@@ -835,7 +842,7 @@ impl Core {
                         Err(message) => {
                             let mut removed_name = None;
                             let mut retry_delay = None;
-                            if remove_on_fail {
+                            if is_import {
                                 if let Some(pos) = self.profiles.iter().position(|p| p.id == id) {
                                     removed_name = Some(self.profiles.remove(pos).name);
                                     profiles_dirty = true;
@@ -1284,7 +1291,7 @@ impl Core {
             used_bytes: 0,
             total_bytes: 0,
             has_usage: false,
-            interval_hours: 24,
+            interval_hours: DEFAULT_INTERVAL_HOURS,
             active: false,
             updating: true,
             has_override: false,
@@ -1301,7 +1308,7 @@ impl Core {
                         used_bytes: d.used_bytes,
                         total_bytes: d.total_bytes,
                         has_usage: d.has_usage,
-                        interval_hours: Some(d.interval_hours.unwrap_or(24)),
+                        interval_hours: d.interval_hours,
                         apply_error: d.apply_error,
                         stale: d.stale,
                     },
@@ -1314,14 +1321,14 @@ impl Core {
             };
             shared.emit(Event::ProfileUpdated {
                 id,
-                remove_on_fail: true,
+                is_import: true,
                 name_override,
                 result,
             });
         }) {
             fail_shared.emit(Event::ProfileUpdated {
                 id,
-                remove_on_fail: true,
+                is_import: true,
                 name_override: None,
                 result: Err("系统资源不足，无法启动下载任务".into()),
             });
@@ -1390,14 +1397,14 @@ impl Core {
             })();
             shared.emit(Event::ProfileUpdated {
                 id,
-                remove_on_fail: true,
+                is_import: true,
                 name_override: None,
                 result,
             });
         }) {
             fail_shared.emit(Event::ProfileUpdated {
                 id,
-                remove_on_fail: true,
+                is_import: true,
                 name_override: None,
                 result: Err("系统资源不足，无法启动校验任务".into()),
             });
@@ -1432,14 +1439,14 @@ impl Core {
             });
             shared.emit(Event::ProfileUpdated {
                 id,
-                remove_on_fail: false,
+                is_import: false,
                 name_override: None,
                 result,
             });
         }) {
             fail_shared.emit(Event::ProfileUpdated {
                 id,
-                remove_on_fail: false,
+                is_import: false,
                 name_override: None,
                 result: Err("系统资源不足，无法启动下载任务".into()),
             });
@@ -1475,14 +1482,14 @@ impl Core {
                     });
                 shared.emit(Event::ProfileUpdated {
                     id,
-                    remove_on_fail: false,
+                    is_import: false,
                     name_override: None,
                     result,
                 });
             }) {
                 fail_shared.emit(Event::ProfileUpdated {
                     id,
-                    remove_on_fail: false,
+                    is_import: false,
                     name_override: None,
                     result: Err("系统资源不足，无法启动下载任务".into()),
                 });
@@ -2991,6 +2998,35 @@ fn download_into_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscription_interval_is_only_initialized_on_import() {
+        let dir = temp_path_in(&std::env::temp_dir(), "rstar-interval");
+        fs::create_dir(&dir).unwrap();
+        let mut core = Core::new_for_test();
+        core.paths.app_dir = dir.clone();
+        core.paths.profiles_dir = dir.join("profiles");
+        core.profiles = profiles::ensure_loaded(&core.paths);
+        core.profiles[0].url = "https://example.org/sub".into();
+        let (tx, rx) = channel();
+        core.rx = Some(rx);
+        for (is_import, current, expected) in [(true, 24, 6), (false, 0, 0), (false, 24, 24)] {
+            core.profiles[0].interval_hours = current;
+            tx.send(Event::ProfileUpdated {
+                id: 1,
+                is_import,
+                name_override: None,
+                result: Ok(ProfileUpdate {
+                    interval_hours: Some(6),
+                    ..Default::default()
+                }),
+            })
+            .unwrap();
+            core.process();
+            assert_eq!(core.profiles[0].interval_hours, expected);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn restart_rejects_late_profile_and_runtime_commits() {
